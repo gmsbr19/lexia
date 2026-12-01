@@ -79,13 +79,30 @@ export function decidirFechamento(codigo: number | undefined, tentativa: number)
  *  • `expirou`     — caiu sem a sessão NUNCA ter sido pareada: o código na tela
  *    expirou. Reconectar geraria QR para sempre, para uma tela que ninguém está
  *    olhando, então para e espera o usuário clicar em Conectar.
+ *  • `recusada`    — caiu sem ter sido pareada E sem NENHUM código ter chegado à
+ *    tela: o WhatsApp recusou a conexão antes do QR (ex.: 405 quando a versão do
+ *    WA Web que mandamos ficou velha). Dizer "o tempo para ler o código terminou"
+ *    de um QR que nunca existiu esconde a causa (foi o que aconteceu em dez/2026).
  *  • `reconectar`  — sessão real que caiu: volta com backoff.
  */
-export type Retomada = "reinicio" | "expirou" | "reconectar"
+export type Retomada = "reinicio" | "expirou" | "recusada" | "reconectar"
 
-export function decidirRetomada(codigo: number | undefined, registrada: boolean): Retomada {
+export function decidirRetomada(
+  codigo: number | undefined,
+  registrada: boolean,
+  codigoMostrado: boolean,
+): Retomada {
   if (codigo === CODIGO.restartRequired) return "reinicio"
-  return registrada ? "reconectar" : "expirou"
+  if (registrada) return "reconectar"
+  return codigoMostrado ? "expirou" : "recusada"
+}
+
+/** Mensagem da tela quando o WhatsApp recusa a conexão antes de emitir o QR. */
+export function motivoRecusa(codigo: number | undefined): string {
+  if (codigo === 405) {
+    return "O WhatsApp recusou a conexão (código 405) antes de gerar o QR — costuma ser versão do WhatsApp Web desatualizada. Tente de novo; se persistir, reinicie o serviço do WhatsApp."
+  }
+  return "O WhatsApp recusou a conexão antes de gerar o QR" + (codigo ? " (código " + codigo + ")" : "") + " — tente de novo em instantes."
 }
 
 function motivoDeCodigo(codigo: number | undefined): string {

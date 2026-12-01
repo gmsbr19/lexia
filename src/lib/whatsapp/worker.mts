@@ -20,6 +20,7 @@ import makeWASocket, {
   BufferJSON,
   downloadMediaMessage,
   fetchLatestBaileysVersion,
+  fetchLatestWaWebVersion,
   initAuthCreds,
   jidNormalizedUser,
   makeCacheableSignalKeyStore,
@@ -36,7 +37,7 @@ import makeWASocket, {
 import { Client } from "pg"
 import pino from "pino"
 import { prisma } from "../db"
-import { HISTORICO_FILA_INTERVALO_MS, MENSAGENS_HISTORICO, decidirFechamento, limiteDoHistorico, decidirRetomada, ehDifusao, ehGrupo, ehLid, jidParaNumero, lerComando, normalizarTelefone, podePedirHistorico, truncarErro } from "./core"
+import { HISTORICO_FILA_INTERVALO_MS, MENSAGENS_HISTORICO, decidirFechamento, limiteDoHistorico, decidirRetomada, motivoRecusa, ehDifusao, ehGrupo, ehLid, jidParaNumero, lerComando, normalizarTelefone, podePedirHistorico, truncarErro } from "./core"
 import { cifrar, contextoAuth, decifrar, lerChaveAuth } from "./cripto"
 import {
   carregarChats,
@@ -81,13 +82,41 @@ const log = pino({ level: process.env.LOG_LEVEL ?? "info", base: undefined }).ch
 
 let chaveCripto: Buffer
 
-/** Versão do WA Web, buscada uma vez por processo (sem rede, o default serve). */
-let versaoCache: Promise<[number, number, number] | undefined> | null = null
-function versaoWa(): Promise<[number, number, number] | undefined> {
-  versaoCache ??= fetchLatestBaileysVersion()
-    .then((r) => r.version)
-    .catch(() => undefined)
-  return versaoCache
+/**
+ * Versão do WA Web anunciada na conexão. Se ficar velha, o WhatsApp recusa com
+ * 405 ANTES de emitir o QR. Fonte primária = o próprio web.whatsapp.com
+ * (`fetchLatestWaWebVersion`); o `fetchLatestBaileysVersion` (arquivo do repo do
+ * Baileys) é só reserva — em dez/2026 ele falhava no parse e caía na versão
+ * embutida no pacote, já recusada. Cache de 6 h (o WA sobe versão com frequência
+ * e o worker fica no ar por semanas) e invalidado em todo 405.
+ */
+type Versao = [number, number, number]
+const VERSAO_TTL_MS = 6 * 60 * 60 * 1000
+let versaoCache: { em: number; v: Promise<Versao | undefined> } | null = null
+async function buscarVersao(): Promise<Versao | undefined> {
+  try {
+    const r = await fetchLatestWaWebVersion()
+    if (r.isLatest) return r.version as Versao
+  } catch {
+    /* cai na reserva */
+  }
+  try {
+    const r = await fetchLatestBaileysVersion()
+    if (r.isLatest) return r.version as Versao
+  } catch {
+    /* cai no default do pacote */
+  }
+  log.warn("versão do WhatsApp Web indisponível — usando a embutida no Baileys (pode ser recusada com 405)")
+  return undefined
+}
+function versaoWa(): Promise<Versao | undefined> {
+  if (!versaoCache || Date.now() - versaoCache.em > VERSAO_TTL_MS) {
+    versaoCache = { em: Date.now(), v: buscarVersao() }
+  }
+  return versaoCache.v
+}
+function esquecerVersao(): void {
+  versaoCache = null
 }
 
 // ── Auth state no Postgres ───────────────────────────────────────────────────
@@ -191,6 +220,9 @@ class Sessao {
   private timerReconexao: ReturnType<typeof setTimeout> | null = null
   /** Último QR emitido, para reemitir quando a página abre no meio da espera. */
   private ultimoQr: string | null = null
+  /** true quando ESTE socket já pôs um QR ou código de pareamento na tela.
+   *  Distingue "o código expirou" de "o WhatsApp recusou antes do QR". */
+  private codigoMostrado = false
   /** Número a parear, quando o usuário escolheu o caminho do código. */
   private pareamentoPendente: string | null = null
   /** true depois de pedir o código: para de publicar QR, que não serve mais. */
@@ -276,6 +308,7 @@ class Sessao {
     await this.gravacao
     const { creds, keys, saveCreds } = await authStatePostgres(this.userId)
     this.creds = creds
+    this.codigoMostrado = false
     const versao = await versaoWa()
 
     const sock = makeWASocket({
@@ -719,7 +752,16 @@ class Sessao {
         sessoes.delete(this.userId)
         return
       }
-      const retomada = decidirRetomada(codigo, this.registrada)
+      if (codigo === 405) esquecerVersao() // a próxima tentativa busca a versão de novo
+      const retomada = decidirRetomada(codigo, this.registrada, this.codigoMostrado)
+      if (retomada === "recusada") {
+        log.warn({ userId: this.userId, codigo }, "WhatsApp recusou a conexão antes do QR — sessão encerrada")
+        const mensagem = motivoRecusa(codigo)
+        await salvarSessao(this.userId, { status: "erro", pareamento: null, ultimoErro: mensagem })
+        await publicarEvento({ tipo: "erro", userId: this.userId, mensagem })
+        sessoes.delete(this.userId)
+        return
+      }
       if (retomada === "expirou") {
         log.warn({ userId: this.userId, codigo }, "código expirou sem ser lido — sessão encerrada")
         await salvarSessao(this.userId, {
@@ -754,6 +796,7 @@ class Sessao {
       this.modoPareamento = true
       try {
         const codigo = await this.sock!.requestPairingCode(numero)
+        this.codigoMostrado = true
         await salvarSessao(this.userId, { status: "aguardando_qr", pareamento: codigo, ultimoErro: null })
         await publicarEvento({ tipo: "pareamento", userId: this.userId, codigo })
         log.info({ userId: this.userId }, "código de pareamento emitido")
@@ -767,6 +810,7 @@ class Sessao {
     }
     if (this.modoPareamento) return // o código já está na tela; QR só confundiria
     this.ultimoQr = qr
+    this.codigoMostrado = true
     await salvarSessao(this.userId, { status: "aguardando_qr", pareamento: null, ultimoErro: null })
     await publicarEvento({ tipo: "qr", userId: this.userId, qr })
   }

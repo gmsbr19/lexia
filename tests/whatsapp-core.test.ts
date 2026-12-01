@@ -79,16 +79,22 @@ describe("decidirRetomada", () => {
   // aberto uma vez, e tratá-lo como "codigo expirou" travava o pareamento para
   // sempre — o celular ficava girando e o worker parava.
   it("515 e REINICIO mesmo numa sessao que nunca foi pareada", () => {
-    expect(decidirRetomada(CODIGO.restartRequired, false)).toBe("reinicio")
-    expect(decidirRetomada(CODIGO.restartRequired, true)).toBe("reinicio")
+    expect(decidirRetomada(CODIGO.restartRequired, false, false)).toBe("reinicio")
+    expect(decidirRetomada(CODIGO.restartRequired, true, true)).toBe("reinicio")
   })
-  it("queda sem nunca ter pareado e expiracao do codigo", () => {
-    expect(decidirRetomada(CODIGO.connectionClosed, false)).toBe("expirou")
-    expect(decidirRetomada(undefined, false)).toBe("expirou")
+  it("queda sem nunca ter pareado, com codigo na tela, e expiracao", () => {
+    expect(decidirRetomada(CODIGO.connectionClosed, false, true)).toBe("expirou")
+    expect(decidirRetomada(undefined, false, true)).toBe("expirou")
+  })
+  // Regressao de dez/2026: o WhatsApp devolvia 405 ANTES do QR (versao do WA Web
+  // velha) e a tela dizia "o tempo para ler o codigo terminou".
+  it("queda antes de qualquer QR e RECUSA, nao expiracao", () => {
+    expect(decidirRetomada(405, false, false)).toBe("recusada")
+    expect(decidirRetomada(undefined, false, false)).toBe("recusada")
   })
   it("sessao real que cai reconecta", () => {
-    expect(decidirRetomada(CODIGO.connectionClosed, true)).toBe("reconectar")
-    expect(decidirRetomada(CODIGO.connectionLost, true)).toBe("reconectar")
+    expect(decidirRetomada(CODIGO.connectionClosed, true, true)).toBe("reconectar")
+    expect(decidirRetomada(CODIGO.connectionLost, true, false)).toBe("reconectar")
   })
 })
 
