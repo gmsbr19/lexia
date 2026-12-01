@@ -1,0 +1,10 @@
+# Build do EasyPanel (Nixpacks).
+#
+# O padrão do Nixpacks para Next monta `.next/cache` como cache do Docker e,
+# depois do build, roda `rm -rf .next/cache` — que falha com "Device or resource
+# busy", porque um ponto de montagem não pode ser removido. O build em si passa;
+# é só esse passo que derruba o deploy. Aqui o build é só o `next build`, e o
+# `.next/cache` deixa de ser montado (o cache de node_modules continua).
+[phases.build]
+cmds = ["npm run build"]
+cacheDirectories = ["node_modules/.cache"]
