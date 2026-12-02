@@ -156,6 +156,49 @@ This Next (16.2.6) has breaking changes vs. training data — consult
 (streaming route handlers, caching, runtime).
 
 ## 11. Latest state & user action
+- **WhatsApp · a conexão volta SOZINHA e cada queda guarda o motivo (this session, VERIFIED tsc 0, 1232/1232 testes, eslint
+  limpo; a coluna `WhatsappSessao.quedaMotivo` entrou na MESMA migração ainda não aplicada `20261202180000_whatsapp_lacunas`.)**
+  Pedido: "verifique o porquê das quedas — é chato ter que voltar ao Lexia para sincronizar". **Por que exigia ação manual:**
+  (1) toda queda comum gravava status `erro` → a tela mostrava "Com problema" + botão Conectar, e o `whatsapp_status` do MCP
+  mandava o Claude pedir reconexão, mesmo com o worker voltando sozinho em segundos; (2) o boot só restaurava `conectado` — um
+  deploy/crash NO MEIO de uma reconexão deixava a sessão parada para sempre; (3) `440 connectionReplaced` PARAVA de vez (o
+  servidor do WhatsApp manda 440 sem haver outra instância; temos o lock 7333). **Correções:** status novo **`reconectando`**
+  (tipos/telas/MCP: "voltando sozinha, não precisa fazer nada"), restaurado no boot junto de `conectado`; falha ao reabrir uma
+  sessão pareada segue `reconectando` (`falhaAoAbrir`); 440 tenta de novo em 30s/60s/120s e só para após 3 seguidas
+  (`decidirSubstituicao`, zera se a conexão ficou 10 min de pé). **Diagnóstico:** cada close vai ao log ("conexão do WhatsApp
+  caiu" com código, minutos de pé e mensagem) e o motivo entra no histórico `quedas` (`motivoDaQueda`; restart do serviço e
+  crash têm motivo próprio) → `whatsapp_status.quedasRecentes[].motivo`. **Não sei ainda a causa real das quedas de produção**
+  (sem acesso aos logs): depois do deploy, perguntar "status do WhatsApp" ao Claude mostra o motivo de cada queda.
+- **WhatsApp · a gravação travou em 02/12/2026 e as respostas pareciam íntegras — corrigido (this session, VERIFIED
+  `npx tsc --noEmit` 0 erros, 1227/1227 testes (+20 em `tests/whatsapp-lacunas.test.ts`), eslint limpo, migração ADITIVA
+  `20261202180000_whatsapp_lacunas` escrita à mão — NÃO aplicada localmente (sem `.env` nesta máquina); produção aplica no
+  boot.)** Feedback do usuário (sessão MCP 16:19–16:27): mensagens novas nunca chegavam. **Diagnóstico medido pelo
+  conector:** NENHUMA conversa monitorada recebia nada desde 16:11, com o serviço "online". **Causa raiz (lida no
+  Baileys 7):** `downloadMediaMessage` → arquivo expirado → `updateMediaMessage` espera a resposta do celular **SEM
+  prazo** (`waitForMsgMediaUpdate` sem timeout; só rejeita quando o socket fecha); o download rodava DENTRO da fila
+  serializada de ingestão → travou tudo; e a fila descartava, na execução, os trabalhos de socket trocado
+  (`this.sock === sock ? fn() : undefined`) → mensagens já RECEBIDAS (o WhatsApp não reenvia) se perdiam na reconexão.
+  **Correções no worker:** fila sem descarte + prazo por trabalho (`INGESTAO_JOB_MAX_MS` 2 min); mídia numa fila
+  PRÓPRIA com prazo (`MIDIA_DOWNLOAD_MAX_MS` 90 s); `pendentes`/`emDiaEm` → heartbeat grava
+  `WhatsappSessao.sincronizadoEm` (atraso >3 min com "conectado" vira aviso de **gravação ATRASADA**). **Quedas e
+  lacunas:** close/shutdown/crash abrem `desconectadoEm` (início = quando a fila travou, `inicioDaQueda`); reconectar
+  fecha a queda (histórico `quedas`, 10) e abre `lacunaDe/lacunaAte` nas conversas monitoradas; falha de trabalho de
+  mensagens também abre lacuna. **Preenchimento:** o WhatsApp só devolve mensagens ANTERIORES a uma conhecida, então o
+  worker pede as 50 anteriores à mensagem gravada mais NOVA quando ela é posterior ao início da lacuna (dispara 20 s após
+  reconectar, a cada mensagem nova e no comando `sincronizar`); a resposta ON_DEMAND decide fechar/encolher/continuar
+  (até 5 rodadas)/desistir (`avaliarRodada`, núcleo PURO [lacunas-core.ts](src/lib/whatsapp/lacunas-core.ts)).
+  Sem mensagem posterior, a lacuna FICA ABERTA e visível (limite honesto). **MCP:** `whatsapp_sincronizar` (novo),
+  `aguardar` (até 20 s, `estado` concluido/pendente + `mensagensNovas`) nele e em `buscar_anteriores`; `ultimoPedido`,
+  `sincronizadoAte`, `lacunas` e aviso de lacuna em `ler_conversa`/`conversas`; `quedasRecentes`/`gravacaoEmDiaAte` no
+  status; `aposMensagemId` + `desde/ate` com hora de SP ("AAAA-MM-DD HH:MM"); `whatsapp_monitorar` IDEMPOTENTE
+  (`semMudanca`, não reescreve `gravandoDesde`); **busca por nome corrigida** (o termo não era normalizado — qualquer
+  maiúscula falhava; mesmo bug na página `/whatsapp/conversas`, corrigido também). INSTRUCOES do servidor atualizadas.
+  **Não feito:** OCR/descrição de imagem sem legenda (item 7). **User action:** deploy do `lexia` E do **worker** (o
+  worker de produção está TRAVADO agora — o restart do deploy destrava). As mensagens perdidas desde 16:11 não são
+  cobertas pela queda do boot (ela só sabe da última batida): numa conversa NOVA do claude.ai, chamar
+  `whatsapp_sincronizar` nas conversas afetadas (13, 3, 12, 2054…) — o preenchimento sai quando chegar uma mensagem
+  nova em cada uma. **Não verificado por mim:** o preenchimento ao vivo com o celular (aceite do feedback: derrubar,
+  trocar mensagens, reconectar → tudo em ≤1 min).
 - **O Claude não cria mais tarefa sem ENUNCIADO — mas a descrição é ELE que escreve (this session, VERIFIED
   `npx tsc --noEmit` 0 erros, 1209/1209 testes (+14 em `tests/tarefas-descricao.test.ts`), eslint limpo nos arquivos
   tocados, **SEM migração**.)** Pedido do usuário, em duas rodadas: primeiro "não aceite criar tarefa sem descrição e sem

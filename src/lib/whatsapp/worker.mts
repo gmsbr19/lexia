@@ -37,7 +37,7 @@ import makeWASocket, {
 import { Client } from "pg"
 import pino from "pino"
 import { prisma } from "../db"
-import { HISTORICO_FILA_INTERVALO_MS, MENSAGENS_HISTORICO, decidirFechamento, limiteDoHistorico, decidirRetomada, motivoRecusa, ehDifusao, ehGrupo, ehLid, jidParaNumero, lerComando, normalizarTelefone, podePedirHistorico, truncarErro } from "./core"
+import { HISTORICO_FILA_INTERVALO_MS, MENSAGENS_HISTORICO, SYNC, decidirFechamento, decidirSubstituicao, motivoDaQueda, limiteDoHistorico, decidirRetomada, motivoRecusa, ehDifusao, ehGrupo, ehLid, jidParaNumero, lerComando, normalizarTelefone, podePedirHistorico, truncarErro } from "./core"
 import { cifrar, contextoAuth, decifrar, lerChaveAuth } from "./cripto"
 import {
   carregarChats,
@@ -63,13 +63,30 @@ import {
   type MensagemWa,
 } from "./mensagens-core"
 import {
+  INGESTAO_JOB_MAX_MS,
+  LACUNA_ESPERA_RECONEXAO_MS,
+  LACUNA_MENSAGENS,
+  MIDIA_DOWNLOAD_MAX_MS,
+  avaliarRodada,
+  comPrazo,
+  inicioDaQueda,
+  podePreencher,
+  type Intervalo,
+} from "./lacunas-core"
+import {
+  abrirLacunas,
+  abrirQueda,
   apagarAuth,
   baterPontoWorker,
+  falhaAoAbrir,
+  fecharQueda,
+  marcarEmDia,
   mudarStatus,
   publicarEvento,
   registrarErro,
   salvarSessao,
   sessoesParaRestaurar,
+  ultimaBatidaWorker,
   usuarioAtivo,
 } from "./sessoes"
 import { CANAL_COMANDO, CHATS_CACHE_TTL_MS, LOCK_WORKER, WORKER_HEARTBEAT_MS, type WhatsappComando } from "./tipos"
@@ -209,12 +226,22 @@ async function authStatePostgres(userId: number): Promise<AuthPg> {
   return { creds, keys, saveCreds: () => gravar("creds", creds) }
 }
 
+/** O que um lote de mensagens trouxe para UMA conversa monitorada. */
+type StatsChat = {
+  recebidas: number
+  novas: number
+  maisAntiga: { em: Date; id: string; deMim: boolean; participante: string | null } | null
+}
+
 // ── Uma sessão (um usuário) ──────────────────────────────────────────────────
 
 class Sessao {
   readonly userId: number
   private sock: WASocket | null = null
   private tentativa = 0
+  /** 440 seguidos (ver `decidirSubstituicao`) e quando a conexão atual abriu. */
+  private substituicoes = 0
+  private abertaEm: number | null = null
   /** true enquanto um desconectar/deslogar deliberado está em curso. */
   private encerrando = false
   private timerReconexao: ReturnType<typeof setTimeout> | null = null
@@ -248,6 +275,21 @@ class Sessao {
    *  novo chegando juntos veriam ambos "não existe" e um bateria na unicidade;
    *  e uma sessão de WhatsApp não tem volume que justifique concorrência. */
   private fila: Promise<void> = Promise.resolve()
+  /** Trabalhos na fila de ingestão (enfileirados e ainda não terminados). */
+  private pendentes = 0
+  /** A última vez que a fila esteve VAZIA: até aqui tudo o que chegou foi gravado. */
+  private emDiaEm = new Date()
+  /** Downloads de mídia: fila PRÓPRIA, fora da ingestão (ver `agendarMidia`). */
+  private filaMidia: Promise<void> = Promise.resolve()
+  /** Lacunas com pedido ao aparelho em voo, por chatId. */
+  private lacunasEmCurso = new Map<
+    number,
+    { lacuna: Intervalo; ancoraEm: Date; rodada: number; pedidoEm: number }
+  >()
+  /** Tentativas de preencher a lacuna de cada conversa (teto, para não insistir para sempre). */
+  private tentativasLacuna = new Map<number, number>()
+  private preenchendo = false
+  private timerLacunas: ReturnType<typeof setTimeout> | null = null
 
   constructor(userId: number) {
     this.userId = userId
@@ -293,7 +335,7 @@ class Sessao {
       await this.abrir()
     } catch (e) {
       log.error({ userId: this.userId, err: truncarErro(e) }, "falha ao abrir a sessão")
-      await registrarErro(this.userId, e)
+      await falhaAoAbrir(this.userId, e)
       // Conta a tentativa: sem isso, uma falha persistente (banco fora, por
       // exemplo) reabriria de segundo em segundo, sem backoff nenhum.
       this.tentativa++
@@ -369,12 +411,12 @@ class Sessao {
     // as conversas, porque é o que deixa o usuário escolher na página. Só
     // `messages.upsert`/`messaging-history.set` gravam conteúdo, e só de chat
     // monitorado.
-    sock.ev.on("chats.upsert", (chats) => this.enfileirar(sock, () => this.aoChats(chats)))
-    sock.ev.on("chats.update", (chats) => this.enfileirar(sock, () => this.aoChats(chats)))
-    sock.ev.on("contacts.upsert", (cs) => this.enfileirar(sock, () => this.aoContatos(cs)))
-    sock.ev.on("contacts.update", (cs) => this.enfileirar(sock, () => this.aoContatos(cs)))
+    sock.ev.on("chats.upsert", (chats) => this.enfileirar("chats", () => this.aoChats(chats)))
+    sock.ev.on("chats.update", (chats) => this.enfileirar("chats", () => this.aoChats(chats)))
+    sock.ev.on("contacts.upsert", (cs) => this.enfileirar("contatos", () => this.aoContatos(cs)))
+    sock.ev.on("contacts.update", (cs) => this.enfileirar("contatos", () => this.aoContatos(cs)))
     sock.ev.on("messaging-history.set", (h) =>
-      this.enfileirar(sock, async () => {
+      this.enfileirar("historico", async () => {
         await this.aoChats(h.chats ?? [])
         await this.aoContatos(h.contacts ?? [])
         // A janela é escolha do usuário (página de conexão). Lida por trecho:
@@ -383,21 +425,70 @@ class Sessao {
           where: { userId: this.userId },
           select: { historicoDias: true },
         })
-        await this.aoMensagens(h.messages ?? [], limiteDoHistorico(h.syncType, new Date(), sessao?.historicoDias))
+        const stats = await this.aoMensagens(
+          h.messages ?? [],
+          limiteDoHistorico(h.syncType, new Date(), sessao?.historicoDias),
+        )
+        // Resposta a um pedido NOSSO (histórico ou lacuna): registra o
+        // resultado e decide se a lacuna fechou.
+        if (h.syncType === SYNC.onDemand) await this.aoRespostaSobDemanda(stats)
       }),
     )
-    // Mensagem que acabou de chegar não tem janela: é o presente.
-    sock.ev.on("messages.upsert", (u) => this.enfileirar(sock, () => this.aoMensagens(u.messages ?? [], null)))
+    // Mensagem que acabou de chegar não tem janela: é o presente. Ela também
+    // pode ser o ponto de partida que faltava para preencher uma lacuna.
+    sock.ev.on("messages.upsert", (u) => {
+      this.enfileirar("mensagens", async () => {
+        await this.aoMensagens(u.messages ?? [], null)
+      })
+      this.agendarLacunas(10_000)
+    })
   }
 
   // ── Ingestão ───────────────────────────────────────────────────────────────
 
-  /** Põe um trabalho de ingestão na fila do socket ATUAL (nunca de um antigo). */
-  private enfileirar(sock: WASocket, fn: () => Promise<void>): void {
-    if (this.sock !== sock) return
+  /**
+   * Põe um trabalho na fila de ingestão.
+   *
+   * O que já foi RECEBIDO é gravado mesmo que o socket que o recebeu tenha sido
+   * trocado no meio do caminho. Até 02/12/2026 a fila descartava esses
+   * trabalhos (a guarda `this.sock === sock` na execução) — o WhatsApp já tinha
+   * recebido o "entregue" deste aparelho, então ele não reenvia: era perda
+   * definitiva. E cada trabalho tem PRAZO: um passo pendurado não pode mais
+   * parar a gravação de todas as conversas.
+   */
+  private enfileirar(rotulo: string, fn: () => Promise<void>): void {
+    this.pendentes++
+    const recebidoEm = new Date()
     this.fila = this.fila
-      .then(() => (this.sock === sock ? fn() : undefined))
-      .catch((e) => log.error({ userId: this.userId, err: truncarErro(e) }, "falha na ingestão"))
+      .then(() => comPrazo(fn(), INGESTAO_JOB_MAX_MS, `ingestão (${rotulo})`))
+      .catch(async (e) => {
+        log.error({ userId: this.userId, rotulo, err: truncarErro(e) }, "falha na ingestão")
+        // Mensagens ao vivo que não chegaram ao banco: o WhatsApp não reenvia
+        // (já recebeu o "entregue"), então o intervalo vira lacuna e o
+        // preenchimento as busca no aparelho.
+        if (rotulo === "mensagens") {
+          await abrirLacunas(this.userId, new Date(recebidoEm.getTime() - 60_000), new Date()).catch(() => {})
+          this.agendarLacunas(10_000)
+        }
+      })
+      .finally(() => {
+        this.pendentes--
+        if (this.pendentes === 0) this.emDiaEm = new Date()
+      })
+  }
+
+  /** Até quando a gravação está em dia, AGORA (fila vazia = até agora). */
+  private emDiaAgora(): Date {
+    return this.pendentes === 0 ? new Date() : this.emDiaEm
+  }
+
+  /** Batida do heartbeat: grava o "em dia" desta sessão quando ela está de pé. */
+  async batida(): Promise<void> {
+    if (!this.sock) return
+    await marcarEmDia(this.userId, this.emDiaAgora())
+    if (this.pendentes > 0 && Date.now() - this.emDiaEm.getTime() > INGESTAO_JOB_MAX_MS) {
+      log.warn({ userId: this.userId, pendentes: this.pendentes }, "fila de ingestão atrasada")
+    }
   }
 
   /**
@@ -491,11 +582,24 @@ class Sessao {
     }
   }
 
-  private async aoMensagens(msgs: WAMessage[], limite: Date | null): Promise<void> {
+  private async aoMensagens(msgs: WAMessage[], limite: Date | null): Promise<Map<number, StatsChat>> {
     // Âncora por conversa, acumulada e gravada UMA vez no fim: um trecho do
     // histórico traz milhares de mensagens, e escrever a cada uma seria uma
     // consulta por mensagem só para andar um passo para trás.
     const ancoras = new Map<number, { chave: string; quando: Date }>()
+    // Por conversa: quantas vieram, quantas eram novas e a mais antiga. É o que
+    // diz se a resposta a um pedido sob demanda cobriu a lacuna.
+    const stats = new Map<number, StatsChat>()
+    const contar = (chatId: number, quando: Date, key: WAMessage["key"] | undefined, nova: boolean) => {
+      const s = stats.get(chatId) ?? { recebidas: 0, novas: 0, maisAntiga: null }
+      s.recebidas++
+      if (nova) s.novas++
+      const id = typeof key?.id === "string" ? key.id : null
+      if (id && (!s.maisAntiga || quando < s.maisAntiga.em)) {
+        s.maisAntiga = { em: quando, id, deMim: ehMinha(key ?? null), participante: autorDaMensagem(key ?? null) }
+      }
+      stats.set(chatId, s)
+    }
     for (const msg of msgs) {
       const jidCru = this.aproveitavel(msg.key?.remoteJid)
       if (!jidCru) continue
@@ -543,7 +647,13 @@ class Sessao {
 
       if (cache) marcarAncora(cache.id)
 
-      if (!classificada || !cache?.monitorar) continue
+      if (!cache?.monitorar) continue
+      if (!classificada) {
+        // Conta mesmo assim: a resposta sob demanda traz reações e afins, e o
+        // "veio menos do que pedi" precisa olhar o lote inteiro.
+        contar(cache.id, quando, msg.key, false)
+        continue
+      }
 
       const msgId = typeof msg.key?.id === "string" ? msg.key.id : null
       if (!msgId) continue
@@ -568,14 +678,30 @@ class Sessao {
         midiaTamanho: classificada.midia?.tamanho ?? null,
         enviadaEm: quando,
       })
+      contar(cache.id, quando, msg.key, !!mensagemId)
       // null = já estava gravada (reenvio, ou o mesmo conteúdo chegando pelo
       // histórico E pelo notify): não baixa a mídia de novo.
       if (!mensagemId) continue
 
-      if (classificada.midia) await this.baixarMidia(msg, mensagemId, classificada.midia.tamanho)
+      if (classificada.midia) this.agendarMidia(msg, mensagemId, classificada.midia.tamanho)
     }
 
     for (const [chatId, a] of ancoras) await registrarAncora(this.userId, chatId, a.chave, a.quando)
+    return stats
+  }
+
+  /**
+   * O download vai para uma fila PRÓPRIA, fora da ingestão, e com prazo. Era
+   * aqui que a gravação inteira travava: arquivo expirado no CDN → o Baileys
+   * pede ao celular que reenvie → espera a resposta SEM prazo. Com o download
+   * dentro da fila de ingestão, nenhuma mensagem de nenhuma conversa era mais
+   * gravada até a conexão cair (02/12/2026, das 16:11 em diante).
+   */
+  private agendarMidia(msg: WAMessage, mensagemId: number, tamanho: number | null): void {
+    const sock = this.sock
+    this.filaMidia = this.filaMidia
+      .then(() => comPrazo(this.baixarMidia(msg, mensagemId, tamanho, sock), MIDIA_DOWNLOAD_MAX_MS, "download de mídia"))
+      .catch((e) => log.warn({ userId: this.userId, mensagemId, err: truncarErro(e) }, "mídia não baixada"))
   }
 
   /**
@@ -601,17 +727,177 @@ class Sessao {
       log.warn({ userId: this.userId, chatId }, "histórico pedido sem âncora — nada a fazer")
       return
     }
+    await this.pedirAnteriores(chatId, chat.jid, ancora, chat.ancoraEm, MENSAGENS_HISTORICO)
+    log.info({ userId: this.userId, chatId, ate: chat.ancoraEm.toISOString() }, "histórico pedido ao WhatsApp")
+  }
+
+  /** O pedido em si ("as N anteriores a esta mensagem"), registrando quando saiu. */
+  private async pedirAnteriores(
+    chatId: number,
+    jid: string,
+    ancora: { id: string; deMim: boolean; participante: string | null },
+    em: Date,
+    quantas: number,
+  ): Promise<void> {
+    const sock = this.sock
+    if (!sock) throw new Error("sem conexão")
     await sock.fetchMessageHistory(
-      MENSAGENS_HISTORICO,
+      quantas,
       {
-        remoteJid: chat.jid,
+        remoteJid: jid,
         id: ancora.id,
         fromMe: ancora.deMim,
         ...(ancora.participante ? { participant: ancora.participante } : {}),
       },
-      chat.ancoraEm.getTime(),
+      em.getTime(),
     )
-    log.info({ userId: this.userId, chatId, ate: chat.ancoraEm.toISOString() }, "histórico pedido ao WhatsApp")
+    await prisma.whatsappChat.updateMany({
+      where: { id: chatId, userId: this.userId },
+      data: { historicoPedidoEm: new Date() },
+    })
+  }
+
+  // ── Lacunas ────────────────────────────────────────────────────────────────
+
+  /** Agenda uma passada de preenchimento (debounce: rajada de mensagens = uma passada). */
+  agendarLacunas(esperaMs: number): void {
+    if (this.timerLacunas) return
+    this.timerLacunas = setTimeout(() => {
+      this.timerLacunas = null
+      void this.preencherLacunas().catch((e) =>
+        log.warn({ userId: this.userId, err: truncarErro(e) }, "preenchimento de lacunas falhou"),
+      )
+    }, esperaMs)
+  }
+
+  /**
+   * "Sincronizar" pedido pelo app: abre a lacuna desde a última mensagem gravada
+   * (o que pode faltar no FIM da conversa) e tenta preencher já.
+   */
+  async sincronizar(chatId: number): Promise<void> {
+    const ultima = await prisma.whatsappMensagem.findFirst({
+      where: { userId: this.userId, chatId },
+      orderBy: [{ enviadaEm: "desc" }, { id: "desc" }],
+      select: { enviadaEm: true },
+    })
+    const de = ultima?.enviadaEm ?? new Date(Date.now() - 24 * 60 * 60 * 1000)
+    await abrirLacunas(this.userId, de, new Date(), chatId)
+    this.tentativasLacuna.delete(chatId)
+    this.lacunasEmCurso.delete(chatId)
+    await this.preencherLacunas()
+  }
+
+  /**
+   * Uma passada: para cada conversa monitorada com lacuna aberta, pede ao
+   * aparelho as mensagens anteriores à mais NOVA que temos — desde que ela seja
+   * posterior ao início da lacuna (senão o pedido só devolveria o que já está
+   * gravado; aí espera chegar mensagem nova, que dispara outra passada).
+   * Um pedido por vez, com intervalo, como a fila de histórico.
+   */
+  private async preencherLacunas(): Promise<void> {
+    if (this.preenchendo || !this.sock) return
+    this.preenchendo = true
+    try {
+      const agora = Date.now()
+      for (const [id, e] of this.lacunasEmCurso) {
+        // Pedido sem resposta há 2 min: o aparelho não respondeu; libera.
+        if (agora - e.pedidoEm > 2 * 60_000) this.lacunasEmCurso.delete(id)
+      }
+      const chats = await prisma.whatsappChat.findMany({
+        where: { userId: this.userId, monitorar: true, lacunaDe: { not: null } },
+        select: { id: true, jid: true, lacunaDe: true, lacunaAte: true },
+      })
+      let primeiro = true
+      for (const c of chats) {
+        if (!this.sock) return
+        if (!c.lacunaDe || !c.lacunaAte || this.lacunasEmCurso.has(c.id)) continue
+        const tentativas = this.tentativasLacuna.get(c.id) ?? 0
+        if (tentativas >= 3) continue
+        const nova = await prisma.whatsappMensagem.findFirst({
+          where: { userId: this.userId, chatId: c.id },
+          orderBy: [{ enviadaEm: "desc" }, { id: "desc" }],
+          select: { msgId: true, deMim: true, autorJid: true, enviadaEm: true },
+        })
+        if (!nova || !podePreencher(c.lacunaDe, nova.enviadaEm)) continue
+        if (!primeiro) await new Promise((res) => setTimeout(res, HISTORICO_FILA_INTERVALO_MS))
+        primeiro = false
+        this.tentativasLacuna.set(c.id, tentativas + 1)
+        this.lacunasEmCurso.set(c.id, {
+          lacuna: { de: c.lacunaDe, ate: c.lacunaAte },
+          ancoraEm: nova.enviadaEm,
+          rodada: 1,
+          pedidoEm: Date.now(),
+        })
+        try {
+          await this.pedirAnteriores(
+            c.id,
+            c.jid,
+            { id: nova.msgId, deMim: nova.deMim, participante: nova.autorJid },
+            nova.enviadaEm,
+            LACUNA_MENSAGENS,
+          )
+          log.info({ userId: this.userId, chatId: c.id }, "lacuna: pedido enviado ao aparelho")
+        } catch (e) {
+          this.lacunasEmCurso.delete(c.id)
+          log.warn({ userId: this.userId, chatId: c.id, err: truncarErro(e) }, "lacuna: pedido falhou")
+          return
+        }
+      }
+    } finally {
+      this.preenchendo = false
+    }
+  }
+
+  /**
+   * Chegou a resposta de um pedido sob demanda. Registra o resultado na conversa
+   * (é o que o MCP acompanha) e, se havia lacuna em voo, decide: fecha, encolhe,
+   * pede mais para trás ou desiste.
+   */
+  private async aoRespostaSobDemanda(stats: Map<number, StatsChat>): Promise<void> {
+    for (const [chatId, s] of stats) {
+      await prisma.whatsappChat.updateMany({
+        where: { id: chatId, userId: this.userId },
+        data: { historicoRespostaEm: new Date(), historicoNovas: s.novas },
+      })
+      const emCurso = this.lacunasEmCurso.get(chatId)
+      if (!emCurso) continue
+      const r = avaliarRodada({
+        lacuna: emCurso.lacuna,
+        ancoraEm: emCurso.ancoraEm,
+        maisAntigaRecebida: s.maisAntiga?.em ?? null,
+        recebidas: s.recebidas,
+        pedidas: LACUNA_MENSAGENS,
+        rodada: emCurso.rodada,
+      })
+      if (r.acao === "continuar" && s.maisAntiga) {
+        const chat = await prisma.whatsappChat.findFirst({ where: { id: chatId, userId: this.userId }, select: { jid: true } })
+        if (chat) {
+          emCurso.rodada++
+          emCurso.pedidoEm = Date.now()
+          try {
+            await this.pedirAnteriores(chatId, chat.jid, s.maisAntiga, s.maisAntiga.em, LACUNA_MENSAGENS)
+            continue
+          } catch (e) {
+            log.warn({ userId: this.userId, chatId, err: truncarErro(e) }, "lacuna: nova rodada falhou")
+          }
+        }
+      }
+      this.lacunasEmCurso.delete(chatId)
+      if (r.acao === "fechar") {
+        this.tentativasLacuna.delete(chatId)
+        await prisma.whatsappChat.updateMany({
+          where: { id: chatId, userId: this.userId },
+          data: { lacunaDe: null, lacunaAte: null },
+        })
+        log.info({ userId: this.userId, chatId, novas: s.novas }, "lacuna preenchida")
+      } else if (r.acao === "encolher") {
+        this.tentativasLacuna.delete(chatId)
+        await prisma.whatsappChat.updateMany({
+          where: { id: chatId, userId: this.userId },
+          data: { lacunaDe: r.lacuna.de, lacunaAte: r.lacuna.ate },
+        })
+      }
+    }
   }
 
   /**
@@ -672,19 +958,24 @@ class Sessao {
    * ninguém (nem o Claude depois, pelo MCP) consegue baixar isto mais tarde.
    * Por isso a falha é só logada: a mensagem já está gravada com o metadado.
    */
-  private async baixarMidia(msg: WAMessage, mensagemId: number, tamanho: number | null): Promise<void> {
+  private async baixarMidia(
+    msg: WAMessage,
+    mensagemId: number,
+    tamanho: number | null,
+    sock: WASocket | null,
+  ): Promise<void> {
     if (tamanho && tamanho > MIDIA_MAX_BYTES) {
       log.info({ userId: this.userId, mensagemId, tamanho }, "mídia acima do teto — só o metadado foi guardado")
       return
     }
-    const sock = this.sock
-    if (!sock) return
     try {
+      // Sem socket (trocado no caminho) tenta o download direto; só o pedido de
+      // reenvio ao celular é que precisa dele.
       const bytes = await downloadMediaMessage(
         msg,
         "buffer",
         {},
-        { logger: waLogger, reuploadRequest: sock.updateMediaMessage },
+        sock ? { logger: waLogger, reuploadRequest: sock.updateMediaMessage } : undefined,
       )
       if (!(await salvarMidia(this.userId, mensagemId, bytes))) {
         log.info({ userId: this.userId, mensagemId, bytes: bytes.length }, "mídia não guardada (acima do teto)")
@@ -703,6 +994,7 @@ class Sessao {
 
     if (u.connection === "open") {
       this.tentativa = 0
+      this.abertaEm = Date.now()
       this.ultimoQr = null
       this.modoPareamento = false
       this.pareamentoPendente = null
@@ -716,6 +1008,12 @@ class Sessao {
       })
       await publicarEvento({ tipo: "conectado", userId: this.userId, numero })
       log.info({ userId: this.userId }, "sessão conectada")
+      // Havia queda aberta: ela vira LACUNA das conversas monitoradas. O
+      // preenchimento espera um pouco — o servidor ainda entrega o que ficou
+      // pendente durante a queda, e essas mensagens servem de ponto de partida.
+      const queda = await fecharQueda(this.userId, new Date())
+      if (queda) log.info({ userId: this.userId, de: queda.de.toISOString() }, "queda encerrada — lacunas abertas")
+      this.agendarLacunas(LACUNA_ESPERA_RECONEXAO_MS)
       // O que ficou na fila (restart do worker, queda de conexão, ou conversas
       // marcadas com o celular desconectado) é drenado agora.
       void this.drenarFilaHistorico().catch((e) =>
@@ -726,9 +1024,27 @@ class Sessao {
 
     if (u.connection === "close") {
       if (this.encerrando) return // desconexão que NÓS pedimos
-      const erro = u.lastDisconnect?.error as { output?: { statusCode?: number } } | undefined
+      const erro = u.lastDisconnect?.error as { output?: { statusCode?: number }; message?: string } | undefined
       const codigo = erro?.output?.statusCode
       const d = decidirFechamento(codigo, this.tentativa)
+      const ficouAbertaMs = this.abertaEm != null ? Date.now() - this.abertaEm : null
+      this.abertaEm = null
+      // Toda queda fica no log com o código — é o que permite descobrir POR QUE
+      // a conexão cai (rede, servidor do WhatsApp, outra instância…).
+      log.warn(
+        { userId: this.userId, codigo, acao: d.acao, ficouAbertaMin: ficouAbertaMs != null ? Math.round(ficouAbertaMs / 60_000) : null, erro: truncarErro(erro?.message ?? "") },
+        "conexão do WhatsApp caiu",
+      )
+      // Sessão registrada que caiu: abre a queda. O início é o mais antigo
+      // entre "agora" e a última vez que a fila esteve vazia — se ela já vinha
+      // travada, o que chegou desde então também pode não ter sido gravado.
+      if (d.acao !== "deslogar" && this.registrada) {
+        await abrirQueda(
+          this.userId,
+          inicioDaQueda(new Date(), this.pendentes > 0 ? this.emDiaEm : null),
+          motivoDaQueda(d.motivo, codigo, erro?.message),
+        )
+      }
       await this.fecharSocket()
       this.cancelarReconexao()
       if (d.acao === "deslogar") {
@@ -746,7 +1062,17 @@ class Sessao {
         return
       }
       if (d.acao === "parar") {
-        log.warn({ userId: this.userId, codigo }, "outra instância assumiu a sessão — parando")
+        // 440 nem sempre é outra instância: tenta de novo, com espera longa, e
+        // só desiste depois de algumas seguidas (aí há mesmo uma disputa).
+        const sub = decidirSubstituicao(this.substituicoes, ficouAbertaMs)
+        this.substituicoes = sub.contagem
+        if (sub.acao === "reconectar") {
+          log.warn({ userId: this.userId, codigo, vez: sub.contagem, esperaS: sub.esperaMs / 1000 }, "sessão substituída — tentando de novo")
+          await mudarStatus(this.userId, "reconectando", { ultimoErro: d.motivo })
+          this.agendarReconexao(sub.esperaMs)
+          return
+        }
+        log.warn({ userId: this.userId, codigo }, "outra instância assumiu a sessão repetidas vezes — parando")
         await salvarSessao(this.userId, { status: "erro", ultimoErro: d.motivo, pareamento: null })
         await publicarEvento({ tipo: "erro", userId: this.userId, mensagem: d.motivo })
         sessoes.delete(this.userId)
@@ -782,8 +1108,9 @@ class Sessao {
         return
       }
       this.tentativa++
-      await salvarSessao(this.userId, { status: "erro", ultimoErro: d.motivo })
-      await publicarEvento({ tipo: "erro", userId: this.userId, mensagem: d.motivo })
+      // Queda comum de sessão pareada: volta sozinha. "reconectando", não
+      // "erro" — "erro" faz a tela (e o Claude) pedirem ação ao usuário.
+      await mudarStatus(this.userId, "reconectando", { ultimoErro: d.motivo })
       this.agendarReconexao(d.esperaMs)
     }
   }
@@ -851,6 +1178,13 @@ class Sessao {
   async encerrarParaDesligar(): Promise<void> {
     this.encerrando = true
     this.cancelarReconexao()
+    if (this.timerLacunas) clearTimeout(this.timerLacunas)
+    // O tempo fora do ar (deploy, restart) também é queda: o que chegar até a
+    // próxima subida vira lacuna. A fila ainda tenta terminar o que tem.
+    if (this.sock && this.registrada) {
+      await abrirQueda(this.userId, this.emDiaAgora(), "Serviço do WhatsApp reiniciado (deploy/restart)").catch(() => {})
+    }
+    await comPrazo(this.fila, 10_000, "esvaziar a fila").catch(() => {})
     await this.fecharSocket()
   }
 
@@ -900,6 +1234,9 @@ async function tratarComando(cmd: WhatsappComando): Promise<void> {
     }
     case "historico":
       await sessoes.get(cmd.userId)?.pedirHistorico(cmd.chatId)
+      return
+    case "sincronizar":
+      await sessoes.get(cmd.userId)?.sincronizar(cmd.chatId)
       return
     case "historico-fila":
       // Não é esperado: a drenagem leva minutos (um pedido a cada
@@ -990,8 +1327,14 @@ export async function iniciarWorker(): Promise<void> {
   // instalação que fique dias no ar sem reiniciar.
   let faxinaEm = 0
   const FAXINA_MS = 24 * 60 * 60 * 1000
+  // A batida do worker ANTERIOR, lida antes da primeira batida deste: se ele
+  // morreu sem desligar direito, é até ali que se sabe que estava de pé.
+  const batidaAnterior = await ultimaBatidaWorker().catch(() => null)
   const bater = async () => {
     await baterPontoWorker().catch((e) => log.warn({ err: truncarErro(e) }, "heartbeat falhou"))
+    for (const s of sessoes.values()) {
+      await s.batida().catch((e) => log.warn({ userId: s.userId, err: truncarErro(e) }, "batida da sessão falhou"))
+    }
     if (Date.now() - faxinaEm < FAXINA_MS) return
     faxinaEm = Date.now()
     await faxinaRetencao().catch((e) => log.warn({ err: truncarErro(e) }, "faxina de retenção falhou"))
@@ -1004,6 +1347,13 @@ export async function iniciarWorker(): Promise<void> {
   const pendentes = await sessoesParaRestaurar()
   log.info({ sessoes: pendentes.length }, "worker no ar — restaurando sessões")
   for (const userId of pendentes) {
+    // Processo anterior caiu sem desligar (crash, kill): a queda começou no
+    // menor entre a última batida dele e o último "em dia" da sessão. Se ele
+    // desligou direito, a queda já está aberta e `abrirQueda` não mexe nela.
+    const s = await prisma.whatsappSessao.findUnique({ where: { userId }, select: { sincronizadoEm: true } })
+    const candidatos = [batidaAnterior, s?.sincronizadoEm ?? null].filter((d): d is Date => !!d)
+    const de = candidatos.length ? new Date(Math.min(...candidatos.map((d) => d.getTime()))) : new Date()
+    await abrirQueda(userId, de, "Serviço do WhatsApp caiu sem desligar (crash ou kill)").catch((e) => log.warn({ userId, err: truncarErro(e) }, "falha ao registrar a queda"))
     await sessaoDe(userId)
       .iniciar()
       .catch((e) => log.error({ userId, err: truncarErro(e) }, "falha ao restaurar sessão"))

@@ -8,8 +8,9 @@
 // que a conversa existe.
 import { prisma } from "@/lib/db"
 import { UserError } from "@/lib/errors"
-import { contemNormalizado } from "@/lib/text"
+import { contemNormalizado, normalizar } from "@/lib/text"
 import { aEnfileirarHistorico, clientesComCasoAtivo, podePedirHistorico, sugereMonitorar } from "./core"
+import { podePreencher } from "./lacunas-core"
 import { formatarTelefone, truncarTexto, type TipoMensagem } from "./mensagens-core"
 import { assinarMidia, caminhoMidia, derivarChaveMidia } from "./midia-link"
 import { chaveAuth, getSessaoView, publicarComando } from "./sessoes"
@@ -194,10 +195,13 @@ export async function listarConversas(
   const views = rows.map((c) => paraView(c, sugeridas.has(c.id)))
   if (!busca) return { conversas: views, sugeridas: sugeridas.size, naFila }
   const digitos = busca.replace(/\D/g, "")
+  // `contemNormalizado` espera o termo JÁ normalizado: sem isto, qualquer
+  // busca com maiúscula ("Pro PC") não achava nada.
+  const termo = normalizar(busca)
   const achadas = views
     .filter(
       (c) =>
-        contemNormalizado(busca, c.nome, c.clienteNome) ||
+        contemNormalizado(termo, c.nome, c.clienteNome) ||
         (!!digitos && !!c.telefone && c.telefone.includes(digitos)),
     )
     .slice(0, MAX_CONVERSAS)
@@ -267,7 +271,12 @@ export async function lerConversa(
 }
 
 /** Resultado de marcar: a conversa e se o passado dela entrou na fila. */
-export type Marcada = { conversa: ConversaView; enfileirado: boolean }
+export type Marcada = {
+  conversa: ConversaView
+  enfileirado: boolean
+  /** Já estava no estado pedido: nada foi alterado. */
+  semMudanca: boolean
+}
 
 /**
  * Põe na FILA o pedido de histórico das conversas que acabaram de ser marcadas.
@@ -324,7 +333,13 @@ async function enfileirarHistorico(userId: number, ids: readonly number[]): Prom
  * uma conversa que o usuário acabou de dispensar.
  */
 export async function definirMonitoramento(userId: number, chatId: number, monitorar: boolean): Promise<Marcada> {
-  await minhaConversa(userId, chatId)
+  const antes = await minhaConversa(userId, chatId)
+  // IDEMPOTENTE: pedir o estado em que a conversa já está não mexe em nada.
+  // Antes, "marcar de novo" reescrevia `monitoradoEm` (a data em que a gravação
+  // começou passava a mentir) e reenfileirava o passado.
+  if (antes.monitorar === monitorar) {
+    return { conversa: paraView(antes, await ehSugerida(antes)), enfileirado: false, semMudanca: true }
+  }
   await prisma.whatsappChat.update({
     where: { id: chatId },
     data: { monitorar, monitoradoEm: monitorar ? new Date() : null, ...(monitorar ? {} : { historicoFila: null }) },
@@ -332,7 +347,7 @@ export async function definirMonitoramento(userId: number, chatId: number, monit
   await publicarComando({ tipo: "recarregar", userId })
   const enfileirado = monitorar ? (await enfileirarHistorico(userId, [chatId])) > 0 : false
   const atual = await minhaConversa(userId, chatId)
-  return { conversa: paraView(atual, await ehSugerida(atual)), enfileirado }
+  return { conversa: paraView(atual, await ehSugerida(atual)), enfileirado, semMudanca: false }
 }
 
 /**
@@ -390,7 +405,7 @@ export async function vincularCliente(
  * o WhatsApp não tem de onde contar para trás; e com o worker fora do ar o
  * NOTIFY se perderia em silêncio, o que pareceria um botão quebrado.
  */
-export async function pedirHistorico(userId: number, chatId: number): Promise<{ pedido: true }> {
+export async function pedirHistorico(userId: number, chatId: number): Promise<{ pedido: true; pedidoEm: Date }> {
   const chat = await minhaConversa(userId, chatId)
   if (!chat.monitorar) {
     throw new UserError("Marque esta conversa para ser gravada antes de buscar o histórico.")
@@ -400,13 +415,86 @@ export async function pedirHistorico(userId: number, chatId: number): Promise<{ 
       "Ainda não dá para buscar: nenhuma mensagem desta conversa passou pelo Lexia. Assim que chegar uma mensagem nova, o botão funciona.",
     )
   }
+  await exigirConexao(userId)
+  const pedidoEm = new Date()
+  await publicarComando({ tipo: "historico", userId, chatId })
+  return { pedido: true, pedidoEm }
+}
+
+/** A conexão e o worker precisam estar de pé — senão o NOTIFY se perderia em silêncio. */
+async function exigirConexao(userId: number): Promise<void> {
   const sessao = await getSessaoView(userId)
-  if (sessao.status !== "conectado") throw new UserError("Conecte o WhatsApp para buscar o histórico.")
+  if (sessao.status === "reconectando") {
+    throw new UserError("A conexão do WhatsApp caiu e está voltando sozinha — tente de novo em instantes. As mensagens do intervalo são buscadas automaticamente quando ela voltar.")
+  }
+  if (sessao.status !== "conectado") throw new UserError("Conecte o WhatsApp para buscar mensagens.")
   if (!sessao.workerOnline) {
     throw new UserError("O serviço de conexão não está respondendo agora — tente de novo em instantes.")
   }
-  await publicarComando({ tipo: "historico", userId, chatId })
-  return { pedido: true }
+}
+
+/**
+ * Pede o que pode estar faltando no FIM da conversa (depois da última
+ * mensagem gravada). O worker abre a lacuna da conversa e a preenche pedindo
+ * ao aparelho as mensagens anteriores à mais nova que temos — então, se nada
+ * chegou depois da última gravada, o pedido só sai quando chegar a próxima, e
+ * a lacuna fica visível até lá.
+ */
+export async function sincronizarConversa(
+  userId: number,
+  chatId: number,
+): Promise<{ pedidoEm: Date; vaiPedir: boolean }> {
+  const chat = await minhaConversa(userId, chatId)
+  if (!chat.monitorar) throw new UserError("Marque esta conversa para ser gravada antes de sincronizar.")
+  await exigirConexao(userId)
+  const ultima = await prisma.whatsappMensagem.findFirst({
+    where: { userId, chatId },
+    orderBy: [{ enviadaEm: "desc" }, { id: "desc" }],
+    select: { enviadaEm: true },
+  })
+  const lacunaAberta = await prisma.whatsappChat.findFirst({
+    where: { id: chatId, userId },
+    select: { lacunaDe: true },
+  })
+  // Mesma regra do worker: o pedido só sai se a mensagem mais nova for
+  // POSTERIOR ao início da lacuna (que passa a começar, no máximo, nela).
+  const ultimaEm = ultima?.enviadaEm ?? null
+  const inicio = lacunaAberta?.lacunaDe && ultimaEm && lacunaAberta.lacunaDe < ultimaEm ? lacunaAberta.lacunaDe : ultimaEm
+  const pedidoEm = new Date()
+  await publicarComando({ tipo: "sincronizar", userId, chatId })
+  return { pedidoEm, vaiPedir: podePreencher(inicio, ultimaEm) }
+}
+
+export type EstadoPedido =
+  | { estado: "concluido"; respostaEm: Date; mensagensNovas: number }
+  | { estado: "pendente" }
+
+/** Teto da espera síncrona das ferramentas. */
+export const AGUARDAR_MAX_MS = 20_000
+
+/**
+ * Espera (até `ms`) a resposta do aparelho a um pedido feito em `desde`. É o
+ * acompanhamento do pedido assíncrono: o worker grava `historicoRespostaEm` e
+ * `historicoNovas` quando a resposta sob demanda desta conversa é gravada.
+ */
+export async function aguardarResposta(
+  userId: number,
+  chatId: number,
+  desde: Date,
+  ms = AGUARDAR_MAX_MS,
+): Promise<EstadoPedido> {
+  const limite = Date.now() + Math.min(Math.max(ms, 0), AGUARDAR_MAX_MS)
+  for (;;) {
+    const c = await prisma.whatsappChat.findFirst({
+      where: { id: chatId, userId },
+      select: { historicoRespostaEm: true, historicoNovas: true },
+    })
+    if (c?.historicoRespostaEm && c.historicoRespostaEm.getTime() >= desde.getTime()) {
+      return { estado: "concluido", respostaEm: c.historicoRespostaEm, mensagensNovas: c.historicoNovas ?? 0 }
+    }
+    if (Date.now() >= limite) return { estado: "pendente" }
+    await new Promise((res) => setTimeout(res, 1_000))
+  }
 }
 
 /**

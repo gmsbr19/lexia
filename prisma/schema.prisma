@@ -1541,6 +1541,19 @@ model WhatsappSessao {
   // pareamento. Escolha do usuário; null = o padrão (HISTORICO_SYNC_DIAS, hoje
   // 15). Não limita o botão "Anteriores", que é pedido explícito.
   historicoDias Int?
+  // Até quando a gravação está EM DIA: o worker atualiza a cada batida quando a
+  // fila de ingestão está vazia. Parado no passado com a conexão "conectado" =
+  // gravação atrasada (é o sinal que faltou em 02/12/2026, quando a fila travou
+  // e tudo parecia íntegro).
+  sincronizadoEm DateTime?
+  // Início da queda em curso (null = sem queda aberta). Ao reconectar, vira a
+  // LACUNA das conversas monitoradas e volta a null.
+  desconectadoEm DateTime?
+  // Motivo da queda em curso (código do close, restart do serviço…). Vai para o
+  // histórico junto com ela ao reconectar.
+  quedaMotivo String?
+  // Últimas quedas, JSON [{"de","ate","motivo"}] (ISO), as mais recentes primeiro.
+  quedas      String?
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
 }
@@ -1600,6 +1613,17 @@ model WhatsappChat {
   // pula (conversa desmarcada no meio do caminho), senão a tela diria
   // "buscando" para sempre.
   historicoFila    DateTime?
+  // LACUNA aberta: intervalo em que pode haver mensagem desta conversa que não
+  // foi gravada (queda de conexão ou ingestão atrasada). O worker a preenche
+  // pedindo ao aparelho as mensagens ANTERIORES a uma mensagem posterior à
+  // lacuna, e a fecha (null) quando o intervalo foi coberto.
+  lacunaDe         DateTime?
+  lacunaAte        DateTime?
+  // Acompanhamento do último pedido ao aparelho (histórico ou lacuna): quando
+  // foi pedido, quando a resposta chegou e quantas mensagens NOVAS ela gravou.
+  historicoPedidoEm   DateTime?
+  historicoRespostaEm DateTime?
+  historicoNovas      Int?
   clienteId        Int?
   cliente          Cliente?           @relation(fields: [clienteId], references: [id], onDelete: SetNull)
   vinculo          String? // sugerido | confirmado | manual

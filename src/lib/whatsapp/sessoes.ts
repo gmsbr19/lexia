@@ -10,6 +10,7 @@ import { log } from "@/lib/log"
 import { getSetting, setSetting } from "@/lib/settings"
 import { diasDoHistorico, truncarErro, workerOnline } from "./core"
 import { lerChaveAuth } from "./cripto"
+import { lerQuedas, registrarQueda } from "./lacunas-core"
 import {
   CANAL_COMANDO,
   CANAL_EVENTO,
@@ -60,7 +61,17 @@ export async function getSessaoView(userId: number): Promise<SessaoView> {
   const [s, hb] = await Promise.all([
     prisma.whatsappSessao.findUnique({
       where: { userId },
-      select: { status: true, numero: true, conectadoEm: true, ultimoErro: true, pareamento: true, historicoDias: true },
+      select: {
+        status: true,
+        numero: true,
+        conectadoEm: true,
+        ultimoErro: true,
+        pareamento: true,
+        historicoDias: true,
+        sincronizadoEm: true,
+        desconectadoEm: true,
+        quedas: true,
+      },
     }),
     getSetting<Heartbeat>(CHAVE_WORKER),
   ])
@@ -74,6 +85,13 @@ export async function getSessaoView(userId: number): Promise<SessaoView> {
     pareamento: s.pareamento,
     workerOnline: online,
     historicoDias: diasDoHistorico(s.historicoDias),
+    sincronizadoEm: s.sincronizadoEm?.toISOString() ?? null,
+    desconectadoEm: s.desconectadoEm?.toISOString() ?? null,
+    quedas: lerQuedas(s.quedas).map((q) => ({
+      de: q.de.toISOString(),
+      ate: q.ate.toISOString(),
+      ...(q.motivo ? { motivo: q.motivo } : {}),
+    })),
   }
 }
 
@@ -134,6 +152,21 @@ export async function registrarErro(userId: number, erro: unknown): Promise<void
 }
 
 /**
+ * Falha ao (re)abrir o socket. Se a sessão já estava pareada (conectado ou
+ * reconectando), continua "reconectando" — o worker segue tentando com backoff
+ * e o usuário não precisa fazer nada. Só uma sessão que nunca chegou a conectar
+ * vira "erro" (aí o problema é do pareamento, e ele precisa saber).
+ */
+export async function falhaAoAbrir(userId: number, erro: unknown): Promise<void> {
+  const s = await prisma.whatsappSessao.findUnique({ where: { userId }, select: { status: true } })
+  if (s && (s.status === "conectado" || s.status === "reconectando")) {
+    await mudarStatus(userId, "reconectando", { ultimoErro: truncarErro(erro) })
+    return
+  }
+  await registrarErro(userId, erro)
+}
+
+/**
  * Apaga o auth state do usuário. Chamado quando o WhatsApp diz `loggedOut`
  * (o usuário removeu o aparelho) e quando ele clica "Desconectar": a credencial
  * não fica para trás em nenhum dos dois caminhos.
@@ -143,13 +176,16 @@ export async function apagarAuth(userId: number): Promise<void> {
 }
 
 /**
- * Usuários cuja sessão o worker restaura ao subir. SÓ `conectado`: uma sessão
+ * Usuários cuja sessão o worker restaura ao subir: `conectado` e `reconectando`
+ * (sessões pareadas). Nunca `aguardando_qr`: uma sessão
  * em `aguardando_qr` é alguém que nunca terminou de ler o código, e reabri-la
  * geraria QR em laço para uma tela que ninguém está olhando.
  */
 export async function sessoesParaRestaurar(): Promise<number[]> {
   const rows = await prisma.whatsappSessao.findMany({
-    where: { status: "conectado" },
+    // "reconectando" também: um restart (deploy, crash) no meio de uma
+    // reconexão não pode deixar a sessão parada esperando clique em Conectar.
+    where: { status: { in: ["conectado", "reconectando"] } },
     select: { userId: true },
   })
   return rows.map((r) => r.userId)
@@ -164,4 +200,74 @@ export async function usuarioAtivo(userId: number): Promise<boolean> {
 /** Heartbeat do worker — é o que deixa a página dizer "worker fora do ar". */
 export async function baterPontoWorker(): Promise<void> {
   await setSetting(CHAVE_WORKER, { batidaEm: new Date().toISOString() } satisfies Heartbeat)
+}
+
+/** Última batida gravada (lida ANTES da primeira batida de um worker novo). */
+export async function ultimaBatidaWorker(): Promise<Date | null> {
+  const hb = await getSetting<Heartbeat>(CHAVE_WORKER)
+  const t = hb?.batidaEm ? new Date(hb.batidaEm) : null
+  return t && !Number.isNaN(t.getTime()) ? t : null
+}
+
+// ── Quedas e lacunas (escritas do WORKER) ────────────────────────────────────
+
+/** A ingestão desta sessão está em dia até `em` (fila vazia). */
+export async function marcarEmDia(userId: number, em: Date): Promise<void> {
+  await prisma.whatsappSessao.updateMany({ where: { userId }, data: { sincronizadoEm: em } })
+}
+
+/**
+ * Registra o INÍCIO de uma queda — só se não houver uma aberta: duas quedas
+ * seguidas sem reconexão no meio são a mesma queda, e o início que vale é o
+ * mais antigo.
+ */
+export async function abrirQueda(userId: number, de: Date, motivo?: string): Promise<void> {
+  await prisma.whatsappSessao.updateMany({
+    where: { userId, desconectadoEm: null },
+    data: { desconectadoEm: de, quedaMotivo: motivo ?? null },
+  })
+}
+
+/**
+ * Reconectou: fecha a queda aberta, guarda-a no histórico e abre (ou estende) a
+ * LACUNA de toda conversa monitorada. Devolve a queda, ou null se não havia.
+ */
+export async function fecharQueda(userId: number, ate: Date): Promise<{ de: Date; ate: Date } | null> {
+  const s = await prisma.whatsappSessao.findUnique({
+    where: { userId },
+    select: { desconectadoEm: true, quedaMotivo: true, quedas: true },
+  })
+  const de = s?.desconectadoEm
+  if (!de) return null
+  const queda = {
+    de,
+    ate: ate.getTime() > de.getTime() ? ate : new Date(de.getTime() + 1),
+    ...(s.quedaMotivo ? { motivo: s.quedaMotivo } : {}),
+  }
+  await prisma.whatsappSessao.update({
+    where: { userId },
+    data: { desconectadoEm: null, quedaMotivo: null, quedas: registrarQueda(s.quedas, queda) },
+  })
+  await abrirLacunas(userId, queda.de, queda.ate)
+  return queda
+}
+
+/**
+ * Abre/estende a lacuna das conversas monitoradas (ou de UMA, com `chatId`).
+ * LEAST/GREATEST no próprio UPDATE: é a mesma junção de `juntarLacuna`, sem
+ * ler linha por linha.
+ */
+export async function abrirLacunas(userId: number, de: Date, ate: Date, chatId?: number): Promise<number> {
+  if (ate.getTime() <= de.getTime()) return 0
+  return chatId != null
+    ? prisma.$executeRaw`
+        UPDATE "WhatsappChat"
+           SET "lacunaDe" = LEAST(COALESCE("lacunaDe", ${de}), ${de}),
+               "lacunaAte" = GREATEST(COALESCE("lacunaAte", ${ate}), ${ate})
+         WHERE "userId" = ${userId} AND "id" = ${chatId} AND "monitorar" = true`
+    : prisma.$executeRaw`
+        UPDATE "WhatsappChat"
+           SET "lacunaDe" = LEAST(COALESCE("lacunaDe", ${de}), ${de}),
+               "lacunaAte" = GREATEST(COALESCE("lacunaAte", ${ate}), ${ate})
+         WHERE "userId" = ${userId} AND "monitorar" = true`
 }

@@ -15,6 +15,22 @@
 // Google Ads (lib/captacao/feed.ts). Offset fixo mantém este arquivo puro e os
 // testes exatos, sem depender do ICU da máquina.
 
+import { gravacaoAtrasada, type Intervalo } from "./lacunas-core"
+
+/**
+ * Aviso de lacuna de UMA conversa, ou undefined se não há lacuna aberta. Vai
+ * junto das mensagens: é o que impede o Claude de afirmar "não há mensagem
+ * nova" quando o que há é um intervalo ainda não sincronizado.
+ */
+export function avisoLacuna(lacuna: Intervalo | null): string | undefined {
+  if (!lacuna) return undefined
+  return (
+    `Pode haver mensagens entre ${dataHoraSP(lacuna.de)} e ${dataHoraSP(lacuna.ate)} ainda não sincronizadas ` +
+    "(a conexão caiu ou a gravação atrasou nesse intervalo). O Lexia busca sozinho assim que chega uma mensagem " +
+    "nova nesta conversa; `whatsapp_sincronizar` tenta na hora. Não afirme que não houve mensagem nesse intervalo."
+  )
+}
+
 /** America/Sao_Paulo = UTC-3 fixo. */
 export const OFFSET_SP_MS = 3 * 60 * 60 * 1000
 
@@ -95,6 +111,16 @@ export function instanteEntrada(valor: string | null | undefined, fim = false): 
     // Date.UTC "conserta" 2026-02-30 virando março; recusamos em vez de mentir.
     if (dataSP(new Date(base)) !== s) return null
     return new Date(fim ? base + 24 * 60 * 60 * 1000 - 1 : base)
+  }
+  // Data e hora SEM fuso ("2026-12-02 16:18" ou "2026-12-02T16:18:30"): lida
+  // como hora de São Paulo — é como o usuário fala e como as saídas mostram.
+  // Sem isso, `new Date` leria na hora do servidor (UTC em produção).
+  const comHora = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?$/.exec(s)
+  if (comHora) {
+    const [, a, me, di, h, mi, se] = comHora
+    const dia = instanteEntrada(`${a}-${me}-${di}`)
+    if (!dia || Number(h) > 23 || Number(mi) > 59 || Number(se ?? 0) > 59) return null
+    return new Date(dia.getTime() + ((Number(h) * 60 + Number(mi)) * 60 + Number(se ?? 0)) * 1000)
   }
   const dt = new Date(s)
   return Number.isNaN(dt.getTime()) ? null : dt
@@ -262,8 +288,23 @@ export function ehPendencia(horas: number | null, minimo: number): boolean {
  * Aviso de que a leitura pode estar incompleta. As ferramentas de leitura NUNCA
  * recusam por causa disso (o que está gravado continua valendo) — só avisam.
  */
-export function avisoSincronizacao(status: string, workerOnline: boolean): string | undefined {
-  if (status === "conectado" && workerOnline) return undefined
+export function avisoSincronizacao(
+  status: string,
+  workerOnline: boolean,
+  sincronizadoEm: Date | null = null,
+  agora: Date = new Date(),
+): string | undefined {
+  if (status === "conectado" && workerOnline) {
+    // Conectado e com o serviço vivo NÃO basta: em 02/12/2026 a fila de
+    // gravação travou com tudo "conectado", e as respostas pareciam íntegras.
+    if (sincronizadoEm && gravacaoAtrasada(sincronizadoEm, agora)) {
+      return `A gravação está ATRASADA: o que chegou depois de ${dataHoraSP(sincronizadoEm)} pode ainda não estar aqui. Não conclua que "não há mensagem nova" — confira em alguns minutos ou peça ao usuário.`
+    }
+    return undefined
+  }
+  if (status === "reconectando" && workerOnline) {
+    return "A conexão de WhatsApp caiu e está voltando sozinha (não é preciso reconectar à mão): o que vem abaixo é o que já estava gravado, e as mensagens do intervalo serão buscadas quando ela voltar."
+  }
   if (!workerOnline) {
     return "O serviço de WhatsApp está fora do ar: o que vem abaixo é o que já estava gravado, e pode haver mensagens novas sem sincronizar."
   }

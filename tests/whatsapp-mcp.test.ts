@@ -196,7 +196,7 @@ describe("whatsappTools", () => {
   const tools = whatsappTools(1, audit)
   const nomes = tools.map((t) => t.name)
 
-  it("são as 7 do brief mais as 2 de alcance, e nenhuma envia mensagem", () => {
+  it("são as 7 do brief mais as 3 de alcance, e nenhuma envia mensagem", () => {
     // `whatsapp_monitorar` e `whatsapp_buscar_anteriores` não estavam no brief:
     // foram pedidas depois, para o Claude conseguir ir buscar o que precisa em
     // vez de depender de alguém marcar a conversa na página antes.
@@ -208,13 +208,14 @@ describe("whatsappTools", () => {
       "whatsapp_marcar_tratadas",
       "whatsapp_monitorar",
       "whatsapp_pendencias",
+      "whatsapp_sincronizar",
       "whatsapp_status",
       "whatsapp_vincular_cliente",
     ])
     expect(nomes.some((n) => /enviar|responder|mandar/.test(n))).toBe(false)
   })
 
-  it("cinco leituras e quatro escritas, todas sem gate de papel (o WhatsApp é de cada um)", () => {
+  it("cinco leituras e cinco escritas, todas sem gate de papel (o WhatsApp é de cada um)", () => {
     expect(tools.filter((t) => t.kind === "readonly").map((t) => t.name).sort()).toEqual([
       "whatsapp_anexo",
       "whatsapp_conversas",
@@ -226,6 +227,7 @@ describe("whatsappTools", () => {
       "whatsapp_buscar_anteriores",
       "whatsapp_marcar_tratadas",
       "whatsapp_monitorar",
+      "whatsapp_sincronizar",
       "whatsapp_vincular_cliente",
     ])
     for (const t of tools) expect(t.roles).toBeUndefined()

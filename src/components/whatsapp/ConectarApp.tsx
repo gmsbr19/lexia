@@ -24,6 +24,7 @@ const ROTULO: Record<WhatsappStatus, string> = {
   desconectado: "Desconectado",
   aguardando_qr: "Aguardando leitura",
   conectado: "Conectado",
+  reconectando: "Reconectando sozinho…",
   erro: "Com problema",
   deslogado: "Desconectado no celular",
 }
@@ -32,6 +33,7 @@ const TOM: Record<WhatsappStatus, string> = {
   desconectado: "var(--text-muted)",
   aguardando_qr: "var(--fin-amber, #C98A14)",
   conectado: "var(--ok, #2E7D53)",
+  reconectando: "var(--fin-amber, #C98A14)",
   erro: "var(--crit, #B3261E)",
   deslogado: "var(--text-muted)",
 }
@@ -218,6 +220,7 @@ export function ConectarApp({ inicial }: { inicial: SessaoView }) {
 
   const conectado = sessao.status === "conectado"
   const esperando = sessao.status === "aguardando_qr"
+  const reconectando = sessao.status === "reconectando"
 
   return (
     <div style={{ maxWidth: 820, margin: "0 auto", padding: "24px 24px 64px", display: "grid", gap: 16 }}>
@@ -252,7 +255,7 @@ export function ConectarApp({ inicial }: { inicial: SessaoView }) {
             <span style={{ fontSize: 12, color: "var(--text-subtle)" }}>desde {dataBr(sessao.conectadoEm)}</span>
           )}
           <span style={{ flex: 1 }} />
-          {conectado || esperando ? (
+          {conectado || esperando || reconectando ? (
             <button type="button" style={botaoSec} disabled={ocupado} onClick={() => setConfirmando(true)}>
               Desconectar
             </button>
@@ -262,7 +265,13 @@ export function ConectarApp({ inicial }: { inicial: SessaoView }) {
             </button>
           )}
         </div>
-        {sessao.ultimoErro && !conectado && (
+        {reconectando && (
+          <p style={{ margin: "10px 0 0", fontSize: 12, color: "var(--text-muted)" }}>
+            A conexão caiu e o serviço está voltando sozinho — não precisa fazer nada. As mensagens do intervalo são
+            buscadas no celular assim que a conexão voltar.
+          </p>
+        )}
+        {sessao.ultimoErro && !conectado && !reconectando && (
           <p style={{ margin: "10px 0 0", fontSize: 12, color: "var(--text-muted)" }}>{sessao.ultimoErro}</p>
         )}
       </section>
@@ -327,7 +336,7 @@ export function ConectarApp({ inicial }: { inicial: SessaoView }) {
         </section>
       )}
 
-      {!conectado && !pareamento && (
+      {!conectado && !reconectando && !pareamento && (
         <section style={cartao}>
           {modoCodigo ? (
             <div style={{ display: "grid", gap: 10 }}>

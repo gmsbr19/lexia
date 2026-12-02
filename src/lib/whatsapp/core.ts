@@ -71,6 +71,34 @@ export function decidirFechamento(codigo: number | undefined, tentativa: number)
 }
 
 /**
+ * `connectionReplaced` (440) nem sempre é outra instância de verdade: o
+ * servidor do WhatsApp também o manda sozinho, e o worker tem trava de
+ * instância única (advisory lock 7333). Parar de vez deixava a sessão morta até
+ * alguém clicar em Conectar. Então tenta de novo com espera longa — e só para
+ * depois de MAX_SUBSTITUICOES seguidas, que é o sinal de que existe mesmo outra
+ * conexão disputando (o laço de uma derrubar a outra). Uma conexão que ficou de
+ * pé por SUBSTITUICAO_ESTAVEL_MS zera a contagem.
+ */
+export const MAX_SUBSTITUICOES = 3
+export const SUBSTITUICAO_ESTAVEL_MS = 10 * 60_000
+
+export type Substituicao = { acao: "reconectar" | "parar"; esperaMs: number; contagem: number }
+
+export function decidirSubstituicao(anteriores: number, ficouAbertaMs: number | null): Substituicao {
+  const base = ficouAbertaMs != null && ficouAbertaMs >= SUBSTITUICAO_ESTAVEL_MS ? 0 : Math.max(0, anteriores)
+  const contagem = base + 1
+  if (contagem > MAX_SUBSTITUICOES) return { acao: "parar", esperaMs: 0, contagem }
+  return { acao: "reconectar", esperaMs: 30_000 * 2 ** (contagem - 1), contagem }
+}
+
+/** Motivo de queda legível, com o código quando houver (é o que a investigação lê depois). */
+export function motivoDaQueda(motivo: string, codigo: number | undefined, detalhe?: string): string {
+  const cod = codigo != null && !motivo.includes(String(codigo)) ? " [" + codigo + "]" : ""
+  const det = detalhe ? " — " + detalhe.slice(0, 120) : ""
+  return (motivo + cod + det).slice(0, 200)
+}
+
+/**
  * Para um close que NÃO é `deslogar` nem `parar`, o que fazer:
  *  • `reinicio`    — o 515 (`restartRequired`). É o passo que CONCLUI a leitura
  *    do QR: o WhatsApp manda reabrir o socket, agora como sessão registrada.
@@ -210,9 +238,9 @@ export function lerComando(payload: string): WhatsappComando | null {
   if (o.tipo === "iniciar" || o.tipo === "desconectar" || o.tipo === "recarregar" || o.tipo === "historico-fila") {
     return { tipo: o.tipo, userId }
   }
-  if (o.tipo === "historico") {
+  if (o.tipo === "historico" || o.tipo === "sincronizar") {
     const chatId = idValido(o.chatId)
-    return chatId ? { tipo: "historico", userId, chatId } : null
+    return chatId ? { tipo: o.tipo, userId, chatId } : null
   }
   if (o.tipo === "pareamento") {
     const numero = numeroParaPareamento(typeof o.numero === "string" ? o.numero : null)

@@ -6,12 +6,17 @@
 // usuário — nem sócio nem admin lê a conexão de outro.
 
 /** Estado da conexão de um usuário, como o worker o grava em WhatsappSessao. */
-export type WhatsappStatus = "desconectado" | "aguardando_qr" | "conectado" | "erro" | "deslogado"
+// "reconectando": sessão pareada que caiu e o worker está voltando SOZINHO
+// (backoff). Não é "erro" de propósito: "erro" pede ação do usuário, e mostrar
+// "Com problema" numa queda de rede de segundos fazia o usuário (e o Claude)
+// achar que era preciso reconectar à mão.
+export type WhatsappStatus = "desconectado" | "aguardando_qr" | "conectado" | "reconectando" | "erro" | "deslogado"
 
 export const STATUS_VALIDOS: readonly WhatsappStatus[] = [
   "desconectado",
   "aguardando_qr",
   "conectado",
+  "reconectando",
   "erro",
   "deslogado",
 ] as const
@@ -49,6 +54,12 @@ export type WhatsappComando =
    * a conversa estiver monitorada.
    */
   | { tipo: "historico"; userId: number; chatId: number }
+  /**
+   * "Traga o que pode estar faltando no FIM desta conversa." Abre (ou estende)
+   * a lacuna da conversa desde a última mensagem gravada e tenta preenchê-la
+   * pedindo ao aparelho as mensagens anteriores à mais nova que temos.
+   */
+  | { tipo: "sincronizar"; userId: number; chatId: number }
 
 /** Evento do worker → app web (via `pg_notify`), consumido pelo SSE da página. */
 export type WhatsappEvento =
@@ -71,6 +82,12 @@ export type SessaoView = {
   workerOnline: boolean
   /** Dias de histórico a gravar no pareamento (já aparado; nunca null). */
   historicoDias: number
+  /** Até quando a ingestão estava EM DIA (fila vazia), ISO. null = nunca medido. */
+  sincronizadoEm: string | null
+  /** Início da queda em curso, ISO (null = conectado sem queda aberta). */
+  desconectadoEm: string | null
+  /** Últimas quedas (mais recente primeiro), ISO. */
+  quedas: { de: string; ate: string; motivo?: string }[]
 }
 
 // Canais do LISTEN/NOTIFY. Nome de canal é identificador do Postgres: minúsculo,
@@ -109,4 +126,7 @@ export const SESSAO_VAZIA: SessaoView = {
   pareamento: null,
   workerOnline: false,
   historicoDias: HISTORICO_SYNC_DIAS,
+  sincronizadoEm: null,
+  desconectadoEm: null,
+  quedas: [],
 }

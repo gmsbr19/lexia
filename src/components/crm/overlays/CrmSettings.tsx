@@ -2546,6 +2546,7 @@ export function CrmSettings({
       desconectado: "Desconectado",
       aguardando_qr: "Aguardando leitura do código",
       conectado: "Conectado",
+      reconectando: "Reconectando sozinho",
       erro: "Com problema",
       deslogado: "Desconectado no celular",
     }
