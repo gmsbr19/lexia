@@ -40,7 +40,11 @@ lê o `.env` do diretório onde é iniciado.
 Em produção (EasyPanel/Nixpacks) é um **2º serviço do mesmo projeto**, apontando para o mesmo
 repositório e o mesmo banco, com:
 
-- comando de start `npm run whatsapp:worker` (em vez do `npm start` do serviço web);
+- comando de start **`node --import tsx scripts/whatsapp-worker.mts`** (em vez do `npm start` do
+  serviço web). **Não** use `npm run whatsapp:worker` em produção: com `npm` → `tsx` → `node` no meio, o
+  SIGTERM do deploy/restart não chega ao worker (medido em 02/12/2026: nenhum evento `servico_parado`, e o
+  Docker o matou após ~10 s). Sem o sinal, ele não fecha a conexão nem registra a queda como reinício;
+  `whatsapp_eventos` mostraria "parou sem desligar direito". Para rodar localmente, `npm run` serve;
 - as mesmas variáveis de ambiente do serviço `lexia`;
 - **sem** porta publicada — o worker não atende HTTP;
 - política de reinício automático (ele **sai de propósito** em situações em que continuar
