@@ -71,6 +71,19 @@ export function decidirFechamento(codigo: number | undefined, tentativa: number)
 }
 
 /**
+ * A sessão já foi pareada? NÃO basta `creds.registered`: o Baileys só o liga no
+ * pareamento por CÓDIGO (`link_code_pairing`). Quem leu o QR fica com
+ * `registered: false` para sempre — e o worker tratava toda queda dessas
+ * sessões como "o WhatsApp recusou antes do QR", ENCERRANDO a sessão em vez de
+ * reconectar (achado nos logs de produção de 02/12/2026: era por isso que o
+ * usuário tinha de voltar ao Lexia a cada ~50 min). `me.id` é gravado no
+ * `pair-success` dos dois caminhos.
+ */
+export function sessaoPareada(creds: { registered?: boolean; me?: { id?: string } | null } | null | undefined): boolean {
+  return !!creds?.registered || !!creds?.me?.id
+}
+
+/**
  * `connectionReplaced` (440) nem sempre é outra instância de verdade: o
  * servidor do WhatsApp também o manda sozinho, e o worker tem trava de
  * instância única (advisory lock 7333). Parar de vez deixava a sessão morta até

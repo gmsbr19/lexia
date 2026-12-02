@@ -156,6 +156,16 @@ This Next (16.2.6) has breaking changes vs. training data — consult
 (streaming route handlers, caching, runtime).
 
 ## 11. Latest state & user action
+- **WhatsApp · CAUSA REAL das quedas que exigiam reconectar à mão, achada nos LOGS de produção (02/12/2026, VERIFIED tsc 0,
+  1235/1235 testes, eslint limpo).** (1) O Baileys só liga `creds.registered` no pareamento por CÓDIGO; sessão pareada pelo
+  QR fica `registered:false` para sempre → `decidirRetomada` caía em "recusada" ("WhatsApp recusou a conexão antes do QR —
+  sessão encerrada") a CADA queda, e a sessão parava. Agora `sessaoPareada(creds)` = `registered || me.id`. (2) O servidor
+  derruba o stream exatamente **50 min** após conectar (`stream:error` com `ack class=status type=media`, sempre o mesmo id →
+  código 500): com o fix, volta sozinho em ~1s. Hipótese NÃO confirmada: ligado ao status (story) que o `shouldIgnoreJid`
+  descarta com NACK — se as quedas de 50 min seguirem, testar processar `status@broadcast` no Baileys e descartar só na
+  ingestão. (3) Queda < 5 min (`QUEDA_LACUNA_MIN_MS`) não abre lacuna (o servidor reentrega o não confirmado) — senão a queda
+  de 50 min pediria histórico de todas as conversas toda vez. (4) `gravarMensagem` usa `createManyAndReturn` +
+  `skipDuplicates` (fim do spam "prisma:error Unique constraint failed (chatId,msgId)").
 - **WhatsApp · a conexão volta SOZINHA e cada queda guarda o motivo (this session, VERIFIED tsc 0, 1232/1232 testes, eslint
   limpo; a coluna `WhatsappSessao.quedaMotivo` entrou na MESMA migração ainda não aplicada `20261202180000_whatsapp_lacunas`.)**
   Pedido: "verifique o porquê das quedas — é chato ter que voltar ao Lexia para sincronizar". **Por que exigia ação manual:**

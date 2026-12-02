@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest"
-import { MAX_SUBSTITUICOES, SUBSTITUICAO_ESTAVEL_MS, decidirSubstituicao, ehStatus, lerComando, motivoDaQueda } from "@/lib/whatsapp/core"
+import { MAX_SUBSTITUICOES, SUBSTITUICAO_ESTAVEL_MS, decidirRetomada, decidirSubstituicao, ehStatus, lerComando, motivoDaQueda, sessaoPareada } from "@/lib/whatsapp/core"
 import {
   LACUNA_MAX_RODADAS,
   LACUNA_MENSAGENS,
+  QUEDA_LACUNA_MIN_MS,
   avaliarRodada,
   comPrazo,
   gravacaoAtrasada,
@@ -10,6 +11,7 @@ import {
   juntarLacuna,
   lerQuedas,
   podePreencher,
+  quedaAbreLacuna,
   registrarQueda,
   sincronizadoAte,
 } from "@/lib/whatsapp/lacunas-core"
@@ -191,5 +193,22 @@ describe("quedas — reconexão automática", () => {
     const aviso = avisoSincronizacao("reconectando", true)
     expect(aviso).toMatch(/voltando sozinha/)
     expect(aviso).not.toMatch(/Reconecte em/)
+  })
+})
+
+describe("queda de sessão pareada pelo QR (logs de produção, 02/12/2026)", () => {
+  it("QR deixa registered=false: a sessão conta como pareada pelo me.id", () => {
+    expect(sessaoPareada({ registered: false, me: { id: "5511999999999:3@s.whatsapp.net" } })).toBe(true)
+    expect(sessaoPareada({ registered: true })).toBe(true)
+    expect(sessaoPareada({ registered: false, me: null })).toBe(false)
+    expect(sessaoPareada(null)).toBe(false)
+  })
+  it("um 500 numa sessão pareada pelo QR reconecta, nunca vira 'recusada'", () => {
+    const pareada = sessaoPareada({ registered: false, me: { id: "x@s.whatsapp.net" } })
+    expect(decidirRetomada(500, pareada, false)).toBe("reconectar")
+  })
+  it("queda curta não abre lacuna (o servidor reentrega); longa abre", () => {
+    expect(quedaAbreLacuna({ de: sp("16:00"), ate: sp("16:01") })).toBe(false)
+    expect(quedaAbreLacuna({ de: sp("16:00"), ate: new Date(sp("16:00").getTime() + QUEDA_LACUNA_MIN_MS) })).toBe(true)
   })
 })

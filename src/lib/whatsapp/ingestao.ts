@@ -222,8 +222,13 @@ export type MensagemEntrada = {
  * entregam o mesmo conteúdo por caminhos diferentes).
  */
 export async function gravarMensagem(userId: number, m: MensagemEntrada): Promise<number | null> {
+  // createManyAndReturn + skipDuplicates = INSERT … ON CONFLICT DO NOTHING:
+  // a duplicata (comum: o WhatsApp reentrega, e o histórico repete o que o
+  // upsert já trouxe) não vira exceção — o `create` + catch de P2002 enchia o
+  // log de produção de "prisma:error Unique constraint failed".
   try {
-    const criada = await prisma.whatsappMensagem.create({
+    const [criada] = await prisma.whatsappMensagem.createManyAndReturn({
+      skipDuplicates: true,
       data: {
         userId,
         chatId: m.chatId,
@@ -240,7 +245,7 @@ export async function gravarMensagem(userId: number, m: MensagemEntrada): Promis
       },
       select: { id: true },
     })
-    return criada.id
+    return criada?.id ?? null
   } catch (e) {
     if (ehDuplicada(e)) return null
     throw e

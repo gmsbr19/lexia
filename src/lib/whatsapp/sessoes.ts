@@ -10,7 +10,7 @@ import { log } from "@/lib/log"
 import { getSetting, setSetting } from "@/lib/settings"
 import { diasDoHistorico, truncarErro, workerOnline } from "./core"
 import { lerChaveAuth } from "./cripto"
-import { lerQuedas, registrarQueda } from "./lacunas-core"
+import { lerQuedas, quedaAbreLacuna, registrarQueda } from "./lacunas-core"
 import {
   CANAL_COMANDO,
   CANAL_EVENTO,
@@ -229,7 +229,8 @@ export async function abrirQueda(userId: number, de: Date, motivo?: string): Pro
 }
 
 /**
- * Reconectou: fecha a queda aberta, guarda-a no histórico e abre (ou estende) a
+ * Reconectou: fecha a queda aberta, guarda-a no histórico e, se ela durou o
+ * bastante (`quedaAbreLacuna`), abre (ou estende) a
  * LACUNA de toda conversa monitorada. Devolve a queda, ou null se não havia.
  */
 export async function fecharQueda(userId: number, ate: Date): Promise<{ de: Date; ate: Date } | null> {
@@ -248,7 +249,7 @@ export async function fecharQueda(userId: number, ate: Date): Promise<{ de: Date
     where: { userId },
     data: { desconectadoEm: null, quedaMotivo: null, quedas: registrarQueda(s.quedas, queda) },
   })
-  await abrirLacunas(userId, queda.de, queda.ate)
+  if (quedaAbreLacuna(queda)) await abrirLacunas(userId, queda.de, queda.ate)
   return queda
 }
 

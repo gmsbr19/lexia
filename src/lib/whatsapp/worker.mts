@@ -37,7 +37,7 @@ import makeWASocket, {
 import { Client } from "pg"
 import pino from "pino"
 import { prisma } from "../db"
-import { HISTORICO_FILA_INTERVALO_MS, MENSAGENS_HISTORICO, SYNC, decidirFechamento, decidirSubstituicao, motivoDaQueda, limiteDoHistorico, decidirRetomada, motivoRecusa, ehDifusao, ehGrupo, ehLid, jidParaNumero, lerComando, normalizarTelefone, podePedirHistorico, truncarErro } from "./core"
+import { HISTORICO_FILA_INTERVALO_MS, MENSAGENS_HISTORICO, SYNC, decidirFechamento, decidirSubstituicao, motivoDaQueda, sessaoPareada, limiteDoHistorico, decidirRetomada, motivoRecusa, ehDifusao, ehGrupo, ehLid, jidParaNumero, lerComando, normalizarTelefone, podePedirHistorico, truncarErro } from "./core"
 import { cifrar, contextoAuth, decifrar, lerChaveAuth } from "./cripto"
 import {
   carregarChats,
@@ -296,7 +296,7 @@ class Sessao {
   }
 
   private get registrada(): boolean {
-    return !!this.creds?.registered
+    return sessaoPareada(this.creds)
   }
 
   /** Reemite o que a página precisa ver agora (sem reabrir a conexão). */
@@ -1012,7 +1012,7 @@ class Sessao {
       // preenchimento espera um pouco — o servidor ainda entrega o que ficou
       // pendente durante a queda, e essas mensagens servem de ponto de partida.
       const queda = await fecharQueda(this.userId, new Date())
-      if (queda) log.info({ userId: this.userId, de: queda.de.toISOString() }, "queda encerrada — lacunas abertas")
+      if (queda) log.info({ userId: this.userId, de: queda.de.toISOString() }, "queda encerrada")
       this.agendarLacunas(LACUNA_ESPERA_RECONEXAO_MS)
       // O que ficou na fila (restart do worker, queda de conexão, ou conversas
       // marcadas com o celular desconectado) é drenado agora.

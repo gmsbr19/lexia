@@ -28,6 +28,19 @@ export const INGESTAO_JOB_MAX_MS = 2 * 60_000
 export const MIDIA_DOWNLOAD_MAX_MS = 90_000
 /** Espera depois de reconectar antes de preencher: o servidor ainda entrega o atrasado. */
 export const LACUNA_ESPERA_RECONEXAO_MS = 20_000
+/**
+ * Queda mais curta que isso NÃO abre lacuna (só vai para o histórico). O
+ * servidor guarda as mensagens não confirmadas do aparelho e as reentrega na
+ * reconexão; o que se perdia de verdade era o já RECEBIDO e descartado pela fila
+ * — e falha de trabalho da fila abre a própria lacuna. Sem este limite, a queda
+ * periódica do servidor (a cada ~50 min, vista em produção) faria o worker pedir
+ * histórico de TODAS as conversas monitoradas toda vez.
+ */
+export const QUEDA_LACUNA_MIN_MS = 5 * 60_000
+
+export function quedaAbreLacuna(queda: Intervalo): boolean {
+  return queda.ate.getTime() - queda.de.getTime() >= QUEDA_LACUNA_MIN_MS
+}
 
 export type Intervalo = { de: Date; ate: Date }
 
