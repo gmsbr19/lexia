@@ -204,6 +204,7 @@ describe("whatsappTools", () => {
       "whatsapp_anexo",
       "whatsapp_buscar_anteriores",
       "whatsapp_conversas",
+      "whatsapp_eventos",
       "whatsapp_ler_conversa",
       "whatsapp_marcar_tratadas",
       "whatsapp_monitorar",
@@ -215,10 +216,11 @@ describe("whatsappTools", () => {
     expect(nomes.some((n) => /enviar|responder|mandar/.test(n))).toBe(false)
   })
 
-  it("cinco leituras e cinco escritas, todas sem gate de papel (o WhatsApp é de cada um)", () => {
+  it("seis leituras e cinco escritas, todas sem gate de papel (o WhatsApp é de cada um)", () => {
     expect(tools.filter((t) => t.kind === "readonly").map((t) => t.name).sort()).toEqual([
       "whatsapp_anexo",
       "whatsapp_conversas",
+      "whatsapp_eventos",
       "whatsapp_ler_conversa",
       "whatsapp_pendencias",
       "whatsapp_status",

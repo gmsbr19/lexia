@@ -84,6 +84,7 @@ import {
   mudarStatus,
   publicarEvento,
   registrarErro,
+  registrarEventoConexao,
   salvarSessao,
   sessoesParaRestaurar,
   ultimaBatidaWorker,
@@ -1013,6 +1014,19 @@ class Sessao {
       // pendente durante a queda, e essas mensagens servem de ponto de partida.
       const queda = await fecharQueda(this.userId, new Date())
       if (queda) log.info({ userId: this.userId, de: queda.de.toISOString() }, "queda encerrada")
+      void registrarEventoConexao(
+        this.userId,
+        "conectada",
+        queda
+          ? {
+              aposQueda: {
+                de: queda.de.toISOString(),
+                duracaoS: Math.round((queda.ate.getTime() - queda.de.getTime()) / 1000),
+                ...(queda.motivo ? { motivo: queda.motivo } : {}),
+              },
+            }
+          : {},
+      )
       this.agendarLacunas(LACUNA_ESPERA_RECONEXAO_MS)
       // O que ficou na fila (restart do worker, queda de conexão, ou conversas
       // marcadas com o celular desconectado) é drenado agora.
@@ -1035,6 +1049,12 @@ class Sessao {
         { userId: this.userId, codigo, acao: d.acao, ficouAbertaMin: ficouAbertaMs != null ? Math.round(ficouAbertaMs / 60_000) : null, erro: truncarErro(erro?.message ?? "") },
         "conexão do WhatsApp caiu",
       )
+      void registrarEventoConexao(this.userId, "queda", {
+        codigo: codigo ?? null,
+        motivo: motivoDaQueda(d.motivo, codigo, erro?.message),
+        acao: d.acao,
+        ficouAbertaMin: ficouAbertaMs != null ? Math.round(ficouAbertaMs / 60_000) : null,
+      })
       // Sessão registrada que caiu: abre a queda. O início é o mais antigo
       // entre "agora" e a última vez que a fila esteve vazia — se ela já vinha
       // travada, o que chegou desde então também pode não ter sido gravado.
@@ -1058,6 +1078,7 @@ class Sessao {
           ultimoErro: d.motivo,
         })
         await publicarEvento({ tipo: "deslogado", userId: this.userId })
+        void registrarEventoConexao(this.userId, "sessao_encerrada", { codigo: codigo ?? null, acao: d.acao, pareada: this.registrada })
         sessoes.delete(this.userId)
         return
       }
@@ -1075,6 +1096,7 @@ class Sessao {
         log.warn({ userId: this.userId, codigo }, "outra instância assumiu a sessão repetidas vezes — parando")
         await salvarSessao(this.userId, { status: "erro", ultimoErro: d.motivo, pareamento: null })
         await publicarEvento({ tipo: "erro", userId: this.userId, mensagem: d.motivo })
+        void registrarEventoConexao(this.userId, "sessao_encerrada", { codigo: codigo ?? null, acao: d.acao, pareada: this.registrada })
         sessoes.delete(this.userId)
         return
       }
@@ -1085,6 +1107,7 @@ class Sessao {
         const mensagem = motivoRecusa(codigo)
         await salvarSessao(this.userId, { status: "erro", pareamento: null, ultimoErro: mensagem })
         await publicarEvento({ tipo: "erro", userId: this.userId, mensagem })
+        void registrarEventoConexao(this.userId, "sessao_encerrada", { codigo: codigo ?? null, acao: d.acao, pareada: this.registrada })
         sessoes.delete(this.userId)
         return
       }
@@ -1096,6 +1119,7 @@ class Sessao {
           ultimoErro: "O tempo para ler o código terminou — clique em Conectar para gerar outro",
         })
         await publicarEvento({ tipo: "status", userId: this.userId, status: "desconectado" })
+        void registrarEventoConexao(this.userId, "sessao_encerrada", { codigo: codigo ?? null, acao: d.acao, pareada: this.registrada })
         sessoes.delete(this.userId)
         return
       }
@@ -1175,14 +1199,14 @@ class Sessao {
 
   /** Desliga para o processo encerrar, deixando o status como "conectado" para
    *  a próxima subida restaurar a sessão sem novo QR. */
-  async encerrarParaDesligar(): Promise<void> {
+  async encerrarParaDesligar(sinal = "desligamento"): Promise<void> {
     this.encerrando = true
     this.cancelarReconexao()
     if (this.timerLacunas) clearTimeout(this.timerLacunas)
     // O tempo fora do ar (deploy, restart) também é queda: o que chegar até a
     // próxima subida vira lacuna. A fila ainda tenta terminar o que tem.
     if (this.sock && this.registrada) {
-      await abrirQueda(this.userId, this.emDiaAgora(), "Serviço do WhatsApp reiniciado (deploy/restart)").catch(() => {})
+      await abrirQueda(this.userId, this.emDiaAgora(), `Serviço do WhatsApp reiniciado (${sinal} — deploy/restart)`).catch(() => {})
     }
     await comPrazo(this.fila, 10_000, "esvaziar a fila").catch(() => {})
     await this.fecharSocket()
@@ -1346,6 +1370,7 @@ export async function iniciarWorker(): Promise<void> {
   // worker SEM precisar de novo QR (as credenciais estão no banco).
   const pendentes = await sessoesParaRestaurar()
   log.info({ sessoes: pendentes.length }, "worker no ar — restaurando sessões")
+  void registrarEventoConexao(null, "servico_iniciado", { sessoesRestauradas: pendentes.length })
   for (const userId of pendentes) {
     // Processo anterior caiu sem desligar (crash, kill): a queda começou no
     // menor entre a última batida dele e o último "em dia" da sessão. Se ele
@@ -1353,7 +1378,7 @@ export async function iniciarWorker(): Promise<void> {
     const s = await prisma.whatsappSessao.findUnique({ where: { userId }, select: { sincronizadoEm: true } })
     const candidatos = [batidaAnterior, s?.sincronizadoEm ?? null].filter((d): d is Date => !!d)
     const de = candidatos.length ? new Date(Math.min(...candidatos.map((d) => d.getTime()))) : new Date()
-    await abrirQueda(userId, de, "Serviço do WhatsApp caiu sem desligar (crash ou kill)").catch((e) => log.warn({ userId, err: truncarErro(e) }, "falha ao registrar a queda"))
+    await abrirQueda(userId, de, "Serviço do WhatsApp parou sem desligar direito (crash, falta de memória, kill ou deploy sem aviso) — veja o log do container").catch((e) => log.warn({ userId, err: truncarErro(e) }, "falha ao registrar a queda"))
     await sessaoDe(userId)
       .iniciar()
       .catch((e) => log.error({ userId, err: truncarErro(e) }, "falha ao restaurar sessão"))
@@ -1364,11 +1389,44 @@ export async function iniciarWorker(): Promise<void> {
     desligando = true
     log.info({ sinal }, "encerrando worker")
     clearInterval(timerHeartbeat)
-    await Promise.all([...sessoes.values()].map((s) => s.encerrarParaDesligar().catch(() => {})))
+    await Promise.all([...sessoes.values()].map((s) => s.encerrarParaDesligar(sinal).catch(() => {})))
+    await registrarEventoConexao(null, "servico_parado", { sinal })
     await client.end().catch(() => {})
     await prisma.$disconnect().catch(() => {})
     process.exit(0)
   }
   process.on("SIGINT", () => void desligar("SIGINT"))
   process.on("SIGTERM", () => void desligar("SIGTERM"))
+
+  // Erro não tratado: antes o processo morria e a próxima subida só sabia dizer
+  // "caiu sem desligar". Agora o motivo fica registrado (queda de cada sessão +
+  // evento do serviço) ANTES de sair com código 1 — o reinício automático do
+  // container sobe de novo e restaura as sessões.
+  process.on("uncaughtException", (e) => {
+    log.fatal({ err: truncarErro(e) }, "erro não tratado — encerrando o worker")
+    if (desligando) return
+    desligando = true
+    const motivo = "Serviço do WhatsApp caiu por erro: " + truncarErro(e).slice(0, 140)
+    void comPrazo(
+      Promise.all([
+        registrarEventoConexao(null, "servico_erro", { erro: truncarErro(e), fatal: true }),
+        ...[...sessoes.keys()].map((id) => abrirQueda(id, new Date(), motivo).catch(() => {})),
+      ]),
+      5_000,
+      "registrar o erro",
+    )
+      .catch(() => {})
+      .finally(() => process.exit(1))
+  })
+  // Promessa rejeitada sem tratamento (comum em bibliotecas de socket): sem
+  // este handler o Node DERRUBA o processo. Registra (no máximo 1 por minuto,
+  // para não inundar o AuditLog) e segue — a conexão tem o próprio caminho de
+  // queda/reconexão se de fato morreu.
+  let ultimaRejeicao = 0
+  process.on("unhandledRejection", (motivo) => {
+    log.error({ err: truncarErro(motivo) }, "promessa rejeitada sem tratamento")
+    if (Date.now() - ultimaRejeicao < 60_000) return
+    ultimaRejeicao = Date.now()
+    void registrarEventoConexao(null, "servico_erro", { erro: truncarErro(motivo), fatal: false })
+  })
 }

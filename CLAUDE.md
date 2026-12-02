@@ -156,6 +156,17 @@ This Next (16.2.6) has breaking changes vs. training data — consult
 (streaming route handlers, caching, runtime).
 
 ## 11. Latest state & user action
+- **WhatsApp · registro de eventos de conexão + `whatsapp_eventos` no MCP (02/12/2026, VERIFIED tsc 0, 1238 testes, eslint
+  limpo, SEM migração).** Feedback do Claude conectado: quedas sem rastro no AuditLog, `whatsapp.conectar` de hora em hora sem
+  saber se manual ou automático, rajada em 01/12. **Leitura:** TODO `whatsapp.conectar` vem da rota do botão Conectar = clique
+  da pessoa — os de hora em hora eram ela reconectando depois de cada queda de ~50 min que o bug de `registered` encerrava; a
+  rajada de 01/12 foi o bug do QR 405 (cliques repetidos); as quedas "crash ou kill" das 17:16/17:20 foram os DOIS DEPLOYS
+  (o código antigo não registrava a queda ao desligar). **Agora:** o worker grava no AuditLog com ator `whatsapp-worker@sistema`
+  (`ATOR_WORKER`, payload `origem: "automatica"`, só metadado) os eventos `whatsapp.queda` (código, motivo, ação, minutos de
+  pé), `conectada` (com a queda que fechou), `sessao_encerrada`, `servico_iniciado/parado` (sinal) e `servico_erro`;
+  `uncaughtException` registra e sai com 1; `unhandledRejection` registra (máx. 1/min) e SEGUE (antes derrubava o processo).
+  Ferramenta MCP nova `whatsapp_eventos` (leitura, dias 1–30, une as linhas do worker desta sessão + do serviço + as manuais da
+  pessoa, hora de SP, `quedasPorMotivo`). `whatsapp_status` ganhou `fuso`. Exit code do container (137 = OOM) só o EasyPanel vê.
 - **WhatsApp · CAUSA REAL das quedas que exigiam reconectar à mão, achada nos LOGS de produção (02/12/2026, VERIFIED tsc 0,
   1235/1235 testes, eslint limpo).** (1) O Baileys só liga `creds.registered` no pareamento por CÓDIGO; sessão pareada pelo
   QR fica `registered:false` para sempre → `decidirRetomada` caía em "recusada" ("WhatsApp recusou a conexão antes do QR —

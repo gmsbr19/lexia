@@ -37,7 +37,7 @@ import {
   vincularCliente,
   type EstadoPedido,
 } from "@/lib/whatsapp/conversas"
-import { sincronizadoAte } from "@/lib/whatsapp/lacunas-core"
+import { ATOR_WORKER, lerEventoConexao, resumirQuedas, sincronizadoAte } from "@/lib/whatsapp/lacunas-core"
 import * as core from "@/lib/whatsapp/mcp-core"
 import { formatarTelefone, truncarTexto, type TipoMensagem } from "@/lib/whatsapp/mensagens-core"
 import { assinarMidia, caminhoMidia, derivarChaveMidia, MIDIA_LINK_TTL_MS } from "@/lib/whatsapp/midia-link"
@@ -280,6 +280,8 @@ async function naoTratadasPorChat(userId: number, chatIds: number[]): Promise<Ma
  * As ferramentas já amarradas ao usuário DESTA requisição. `audit` é a writeAudit
  * (injetada, ver nota no topo).
  */
+const FUSO = "America/Sao_Paulo (UTC-3)"
+
 export function whatsappTools(userId: number, audit: ExecDeps["audit"]): AgentTool[] {
   const auditar = comAuditoria(audit)
   return [
@@ -327,6 +329,57 @@ export function whatsappTools(userId: number, audit: ExecDeps["audit"]): AgentTo
             s.workerOnline,
             s.sincronizadoEm ? new Date(s.sincronizadoEm) : null,
           ),
+          fuso: FUSO,
+          historico: "Para quedas e reconexões dos últimos dias (com motivo e origem manual/automática), use whatsapp_eventos.",
+        }
+      },
+    }),
+
+    defineTool({
+      name: "whatsapp_eventos",
+      description:
+        "Registro de CONEXÃO do WhatsApp deste usuário nos últimos dias, o mais recente primeiro: quedas (com código e motivo), " +
+        "reconexões, sessões encerradas, reinícios e erros do serviço. `origem`: \"automatica\" (o próprio serviço) ou \"manual\" " +
+        "(a pessoa clicou em Conectar/Desconectar no Lexia). Use para diagnosticar quedas sem acesso ao servidor. " +
+        "Horários em São Paulo (UTC-3); no AuditLog cru a coluna `ts` está em UTC.",
+      schema: z
+        .object({
+          dias: z.number().int().min(1).max(30).optional().describe("Quantos dias para trás (padrão 3, máximo 30)"),
+          limite: z.number().int().min(1).max(300).optional().describe("Máximo de eventos (padrão 100)"),
+        })
+        .strict(),
+      kind: "readonly",
+      async run(ctx, input) {
+        const dias = input.dias ?? 3
+        const desde = new Date(Date.now() - dias * 24 * 60 * 60 * 1000)
+        const u = await prisma.user.findUnique({ where: { id: userId }, select: { email: true } })
+        const linhas = await prisma.auditLog.findMany({
+          where: {
+            ts: { gte: desde },
+            action: { startsWith: "whatsapp." },
+            OR: [
+              // automático: as linhas desta sessão e as do serviço inteiro
+              { actorEmail: ATOR_WORKER, entityId: String(userId) },
+              { actorEmail: ATOR_WORKER, entityId: null },
+              // manual: o que a PRÓPRIA pessoa fez nas rotas do WhatsApp
+              ...(u?.email ? [{ actorEmail: u.email }] : []),
+            ],
+          },
+          orderBy: { ts: "desc" },
+          take: input.limite ?? 100,
+          select: { ts: true, actorEmail: true, action: true, payload: true },
+        })
+        const eventos = linhas.map((l) => lerEventoConexao(l, core.dataHoraSP))
+        await auditar(ctx, "whatsapp_eventos", { dias, eventos: eventos.length })
+        return {
+          fuso: FUSO,
+          desde: core.dataHoraSP(desde),
+          total: eventos.length,
+          quedasPorMotivo: resumirQuedas(eventos),
+          eventos,
+          ...(eventos.length === 0
+            ? { aviso: "Nenhum evento no período. O registro automático começou em 02/12/2026 — antes disso só há as ações manuais." }
+            : {}),
         }
       },
     }),

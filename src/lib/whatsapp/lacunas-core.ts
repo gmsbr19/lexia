@@ -177,3 +177,54 @@ export function comPrazo<T>(p: Promise<T>, ms: number, rotulo: string): Promise<
   })
   return Promise.race([p, prazo]).finally(() => clearTimeout(timer))
 }
+
+// ── Registro de eventos de conexão ──────────────────────────────────────────
+// Feedback de 02/12/2026: só as reconexões MANUAIS (botão Conectar →
+// `whatsapp.conectar`, auditado com o e-mail da pessoa) apareciam no AuditLog;
+// quedas, reconexões automáticas e reinícios do serviço não deixavam rastro
+// consultável. O worker agora grava cada um no AuditLog com este ator, e a
+// ferramenta `whatsapp_eventos` lê os dois lados.
+
+/** Ator das linhas que o WORKER grava — distingue automático de manual. */
+export const ATOR_WORKER = "whatsapp-worker@sistema"
+
+export type EventoConexao =
+  | "queda"
+  | "conectada"
+  | "sessao_encerrada"
+  | "servico_iniciado"
+  | "servico_parado"
+  | "servico_erro"
+
+export type EventoLinha = { ts: Date; actorEmail: string; action: string; payload: string | null }
+
+/** Linha do AuditLog → evento legível. `dataHora` formata (São Paulo). */
+export function lerEventoConexao(l: EventoLinha, dataHora: (d: Date) => string): Record<string, unknown> {
+  let dados: Record<string, unknown> = {}
+  try {
+    const v: unknown = l.payload ? JSON.parse(l.payload) : null
+    if (v && typeof v === "object" && !Array.isArray(v)) dados = v as Record<string, unknown>
+  } catch {
+    // payload quebrado: o evento sai sem detalhe, mas sai
+  }
+  const automatico = l.actorEmail === ATOR_WORKER
+  const resto = { ...dados }
+  delete resto.origem
+  return {
+    em: dataHora(l.ts),
+    origem: automatico ? "automatica" : "manual",
+    evento: l.action.replace(/^whatsapp./, ""),
+    ...(automatico ? resto : {}),
+  }
+}
+
+/** Contagem por motivo das quedas de uma lista de eventos já lidos. */
+export function resumirQuedas(eventos: Record<string, unknown>[]): Record<string, number> {
+  const r: Record<string, number> = {}
+  for (const e of eventos) {
+    if (e.evento !== "queda") continue
+    const chave = typeof e.motivo === "string" && e.motivo ? e.motivo.replace(/ — .*$/, "") : "sem motivo"
+    r[chave] = (r[chave] ?? 0) + 1
+  }
+  return r
+}

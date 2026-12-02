@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest"
 import { MAX_SUBSTITUICOES, SUBSTITUICAO_ESTAVEL_MS, decidirRetomada, decidirSubstituicao, ehStatus, lerComando, motivoDaQueda, sessaoPareada } from "@/lib/whatsapp/core"
 import {
   LACUNA_MAX_RODADAS,
+  ATOR_WORKER,
   LACUNA_MENSAGENS,
   QUEDA_LACUNA_MIN_MS,
   avaliarRodada,
@@ -9,10 +10,12 @@ import {
   gravacaoAtrasada,
   inicioDaQueda,
   juntarLacuna,
+  lerEventoConexao,
   lerQuedas,
   podePreencher,
   quedaAbreLacuna,
   registrarQueda,
+  resumirQuedas,
   sincronizadoAte,
 } from "@/lib/whatsapp/lacunas-core"
 import { avisoLacuna, avisoSincronizacao, instanteEntrada } from "@/lib/whatsapp/mcp-core"
@@ -210,5 +213,31 @@ describe("queda de sessão pareada pelo QR (logs de produção, 02/12/2026)", ()
   it("queda curta não abre lacuna (o servidor reentrega); longa abre", () => {
     expect(quedaAbreLacuna({ de: sp("16:00"), ate: sp("16:01") })).toBe(false)
     expect(quedaAbreLacuna({ de: sp("16:00"), ate: new Date(sp("16:00").getTime() + QUEDA_LACUNA_MIN_MS) })).toBe(true)
+  })
+})
+
+describe("registro de eventos de conexão", () => {
+  const fmt = (d: Date) => d.toISOString()
+  it("separa automático (worker) de manual (a pessoa) e tira o prefixo", () => {
+    const auto = lerEventoConexao(
+      { ts: sp("16:20"), actorEmail: ATOR_WORKER, action: "whatsapp.queda", payload: JSON.stringify({ origem: "automatica", codigo: 500, motivo: "Sessão inválida [500] — Stream Errored (ack)" }) },
+      fmt,
+    )
+    expect(auto).toMatchObject({ origem: "automatica", evento: "queda", codigo: 500 })
+    expect(auto).not.toHaveProperty("origem", "manual")
+    const manual = lerEventoConexao({ ts: sp("16:22"), actorEmail: "pessoa@ncm.adv.br", action: "whatsapp.conectar", payload: "{\"userId\":2}" }, fmt)
+    expect(manual).toEqual({ em: sp("16:22").toISOString(), origem: "manual", evento: "conectar" })
+  })
+  it("payload quebrado não derruba a leitura", () => {
+    expect(lerEventoConexao({ ts: sp("16:00"), actorEmail: ATOR_WORKER, action: "whatsapp.servico_iniciado", payload: "{" }, fmt).evento).toBe("servico_iniciado")
+  })
+  it("resume as quedas por motivo, sem o detalhe", () => {
+    const r = resumirQuedas([
+      { evento: "queda", motivo: "Sessão inválida [500] — Stream Errored (ack)" },
+      { evento: "queda", motivo: "Sessão inválida [500] — outro detalhe" },
+      { evento: "conectada" },
+      { evento: "queda" },
+    ])
+    expect(r).toEqual({ "Sessão inválida [500]": 2, "sem motivo": 1 })
   })
 })

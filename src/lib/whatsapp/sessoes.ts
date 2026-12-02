@@ -10,7 +10,7 @@ import { log } from "@/lib/log"
 import { getSetting, setSetting } from "@/lib/settings"
 import { diasDoHistorico, truncarErro, workerOnline } from "./core"
 import { lerChaveAuth } from "./cripto"
-import { lerQuedas, quedaAbreLacuna, registrarQueda } from "./lacunas-core"
+import { ATOR_WORKER, lerQuedas, quedaAbreLacuna, registrarQueda, type EventoConexao, type Queda } from "./lacunas-core"
 import {
   CANAL_COMANDO,
   CANAL_EVENTO,
@@ -233,7 +233,7 @@ export async function abrirQueda(userId: number, de: Date, motivo?: string): Pro
  * bastante (`quedaAbreLacuna`), abre (ou estende) a
  * LACUNA de toda conversa monitorada. Devolve a queda, ou null se não havia.
  */
-export async function fecharQueda(userId: number, ate: Date): Promise<{ de: Date; ate: Date } | null> {
+export async function fecharQueda(userId: number, ate: Date): Promise<Queda | null> {
   const s = await prisma.whatsappSessao.findUnique({
     where: { userId },
     select: { desconectadoEm: true, quedaMotivo: true, quedas: true },
@@ -271,4 +271,29 @@ export async function abrirLacunas(userId: number, de: Date, ate: Date, chatId?:
            SET "lacunaDe" = LEAST(COALESCE("lacunaDe", ${de}), ${de}),
                "lacunaAte" = GREATEST(COALESCE("lacunaAte", ${ate}), ${ate})
          WHERE "userId" = ${userId} AND "monitorar" = true`
+}
+
+/**
+ * Grava um evento de conexão no AuditLog com o ator do worker (origem
+ * AUTOMÁTICA). `userId` null = evento do serviço inteiro. Só metadado — código,
+ * motivo, duração —, nunca conteúdo. Best-effort: registro não derruba nada.
+ */
+export async function registrarEventoConexao(
+  userId: number | null,
+  evento: EventoConexao,
+  dados: Record<string, unknown> = {},
+): Promise<void> {
+  try {
+    await prisma.auditLog.create({
+      data: {
+        actorEmail: ATOR_WORKER,
+        action: "whatsapp." + evento,
+        entity: "WhatsappSessao",
+        entityId: userId == null ? null : String(userId),
+        payload: JSON.stringify({ origem: "automatica", ...dados }).slice(0, 2_000),
+      },
+    })
+  } catch (e) {
+    log.warn({ evento, err: truncarErro(e) }, "falha ao registrar evento de conexão")
+  }
 }
