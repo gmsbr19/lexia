@@ -68,6 +68,9 @@ model User {
   whatsappChats           WhatsappChat[] // conversas visíveis no aparelho deste usuário
   whatsappMensagens       WhatsappMensagem[] // mensagens gravadas das conversas monitoradas por ele
   whatsappMidias          WhatsappMidia[] // bytes das mídias dessas mensagens (caixa de entrada temporária)
+  whatsappDisparos        WhatsappDisparo[] // lotes que abriram uma sessão do Claude para este usuário
+  whatsappRascunhos       WhatsappRascunho[] // rascunhos de resposta aguardando aprovação
+  whatsappEnvios          WhatsappEnvio[] // tudo o que o Lexia enviou pelo WhatsApp deste usuário
 }
 
 // One-time access link issued when an admin creates a user (or resends the
@@ -129,6 +132,8 @@ model Conta {
   createdAt             DateTime          @default(now())
   updatedAt             DateTime          @default(now()) @updatedAt
   lancamentos           Lancamento[]
+  favorecidos           FavorecidoEscritorio[]
+  baixasAutomaticas     BaixaAutomatica[]
   custosFixos           CustoFixo[]
   transferenciasOrigem  Transferencia[]   @relation("TransfOrigem")
   transferenciasDestino Transferencia[]   @relation("TransfDestino")
@@ -354,6 +359,7 @@ model Lancamento {
   socioResponsavelId      Int?
   socioResponsavel        Conta?         @relation("DespesaSocioResponsavel", fields: [socioResponsavelId], references: [id])
   leads                   Lead[]         @relation("LeadLancamento")
+  baixasAutomaticas       BaixaAutomatica[]
   transferenciaSaida      Transferencia? @relation("TransfSaida")
   transferenciaEntrada    Transferencia? @relation("TransfEntrada")
   createdAt               DateTime       @default(now())
@@ -1631,6 +1637,8 @@ model WhatsappChat {
   createdAt        DateTime           @default(now())
   updatedAt        DateTime           @updatedAt
   mensagens        WhatsappMensagem[]
+  rascunhos        WhatsappRascunho[]
+  envios           WhatsappEnvio[]
 
   @@unique([userId, jid])
   @@index([userId, ultimaMensagemEm])
@@ -1662,6 +1670,16 @@ model WhatsappMensagem {
   midiaTamanho Int?
   enviadaEm DateTime
   tratadaEm DateTime? // marcada como já organizada (whatsapp_marcar_tratadas)
+  // De onde a mensagem veio: 'aovivo' (messages.upsert — chegou agora) ou
+  // 'historico' (messaging-history.set: pareamento, pedido sob demanda,
+  // preenchimento de lacuna). Só 'aovivo' dispara a rotina. NÃO se deduz pela
+  // data: mensagem reentregue depois de uma queda é nova e deve disparar.
+  // Linhas anteriores à coluna ficam 'historico' (nunca disparam retroativo).
+  origem    String       @default("historico")
+  // Preenchido quando a mensagem é a CÓPIA de algo que o Lexia enviou. "O Thiago
+  // já respondeu" e "rascunho superado" consideram só deMim com envioId nulo.
+  envioId   Int?
+  envio     WhatsappEnvio? @relation(fields: [envioId], references: [id], onDelete: SetNull)
   createdAt DateTime     @default(now())
   midia     WhatsappMidia?
 
@@ -1669,6 +1687,124 @@ model WhatsappMensagem {
   @@index([userId, enviadaEm])
   // Ler uma conversa é sempre "deste chat, nesta ordem" (página e MCP).
   @@index([chatId, enviadaEm])
+  @@index([envioId])
+}
+
+// Um LOTE que abriu (ou vai abrir) uma sessão do Claude. Estados: pendente →
+// disparado → em_andamento → concluido, mais falhou, incerto (timeout sem
+// resposta: NUNCA repete, cada POST aceito abre uma sessão) e expirado (30 min
+// sem conclusão). mensagemIds/chatIds são JSON (array de inteiros).
+model WhatsappDisparo {
+  id          Int       @id @default(autoincrement())
+  userId      Int
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  status      String    @default("pendente")
+  mensagemIds String    @default("[]")
+  chatIds     String    @default("[]")
+  sessionId   String?
+  sessionUrl  String?
+  resumo      String?
+  erro        String?
+  criadoEm    DateTime  @default(now())
+  disparadoEm DateTime?
+  iniciadoEm  DateTime? // whatsapp_lote marcou em_andamento
+  concluidoEm DateTime?
+  rascunhos   WhatsappRascunho[]
+  envios      WhatsappEnvio[]
+  baixas      BaixaAutomatica[]
+
+  @@index([userId, status])
+  @@index([userId, criadoEm])
+}
+
+// Resposta preparada pela sessão, aguardando o Thiago. aguardando · enviado ·
+// descartado · superado (ele respondeu pelo celular) · falhou. Vale 24 h.
+model WhatsappRascunho {
+  id                Int              @id @default(autoincrement())
+  userId            Int
+  user              User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  chatId            Int
+  chat              WhatsappChat     @relation(fields: [chatId], references: [id], onDelete: Cascade)
+  baloes            String // JSON: string[] — uma mensagem por item
+  arquivos          String           @default("[]") // JSON: origem OneDrive (itemId+eTag) ou anexo gravado
+  responderA        String? // msgId a citar
+  motivo            String
+  mensagemIdsOrigem String           @default("[]") // JSON: ids que motivaram
+  disparoId         Int?
+  disparo           WhatsappDisparo? @relation(fields: [disparoId], references: [id], onDelete: SetNull)
+  status            String           @default("aguardando")
+  criadoEm          DateTime         @default(now())
+  enviadoEm         DateTime?
+  erro              String?
+  envios            WhatsappEnvio[]
+
+  @@index([userId, status])
+  @@index([chatId, status])
+}
+
+// Fila E registro do que sai. O app grava 'pendente', o worker envia (só ele tem
+// o socket) e preenche waMessageIds. Estados: pendente · enviado · falhou ·
+// incerto (estourou o prazo: nunca volta sozinho, evita duplicata).
+model WhatsappEnvio {
+  id           Int                @id @default(autoincrement())
+  userId       Int
+  user         User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  chatId       Int
+  chat         WhatsappChat       @relation(fields: [chatId], references: [id], onDelete: Cascade)
+  rascunhoId   Int?
+  rascunho     WhatsappRascunho?  @relation(fields: [rascunhoId], references: [id], onDelete: SetNull)
+  disparoId    Int?
+  disparo      WhatsappDisparo?   @relation(fields: [disparoId], references: [id], onDelete: SetNull)
+  tipo         String // aprovado | automatico
+  modelo       String? // só no automático (ex.: comprovante_recebido)
+  status       String             @default("pendente")
+  baloes       String // JSON: string[]
+  arquivos     String             @default("[]")
+  waMessageIds String             @default("[]") // JSON: ids devolvidos pelo WhatsApp
+  criadoEm     DateTime           @default(now())
+  enviadoEm    DateTime?
+  erro         String?
+  mensagens    WhatsappMensagem[]
+
+  @@index([userId, status])
+  @@index([chatId, criadoEm])
+}
+
+// Baixa dada sem o Thiago (comprovante que bate em tudo). hashArquivo é ÚNICO:
+// o mesmo comprovante não quita duas vezes. Não existe "atividade no
+// lançamento" no Lexia — este registro + o AuditLog são o rastro.
+model BaixaAutomatica {
+  id                    Int              @id @default(autoincrement())
+  lancamentoId          Int
+  lancamento            Lancamento       @relation(fields: [lancamentoId], references: [id], onDelete: Cascade)
+  comprovanteMensagemId Int? // sem FK: a mensagem some na retenção de 1 mês
+  hashArquivo           String           @unique
+  valorCentsLido        Int
+  dataPagamentoLida     DateTime
+  favorecidoLido        String
+  contaId               Int
+  conta                 Conta            @relation(fields: [contaId], references: [id])
+  disparoId             Int?
+  disparo               WhatsappDisparo? @relation(fields: [disparoId], references: [id], onDelete: SetNull)
+  criadoEm              DateTime         @default(now())
+  desfeitaEm            DateTime?
+
+  @@index([lancamentoId])
+}
+
+// Quem recebe honorários pelo escritório: nome, CNPJ/CPF e chave PIX das contas.
+// O favorecido lido no comprovante precisa bater aqui; cada um aponta a conta
+// que entra na baixa.
+model FavorecidoEscritorio {
+  id        Int     @id @default(autoincrement())
+  nome      String
+  documento String // só dígitos (CPF/CNPJ)
+  chavePix  String?
+  contaId   Int
+  conta     Conta   @relation(fields: [contaId], references: [id])
+  ativo     Boolean @default(true)
+
+  @@index([documento])
 }
 
 // Os BYTES de uma mídia, em tabela PRÓPRIA de propósito: assim nenhuma consulta
