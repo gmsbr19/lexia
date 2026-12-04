@@ -375,3 +375,18 @@ export function formatarTelefone(numero: string | null | undefined): string | nu
   const corte = resto.length === 9 ? 5 : 4
   return "+55 " + ddd + " " + resto.slice(0, corte) + "-" + resto.slice(corte)
 }
+
+// ── Origem da mensagem ──────────────────────────────────────────────────────
+
+/**
+ * De onde a ingestão recebeu a mensagem. SÓ `aovivo` (`messages.upsert`) pode
+ * disparar a rotina; tudo o que vem de `messaging-history.set` (pareamento,
+ * pedido sob demanda, preenchimento de lacuna) é `historico`. Não se deduz pela
+ * data: mensagem reentregue pelo servidor depois de uma queda é nova.
+ */
+export type OrigemMensagem = "aovivo" | "historico"
+
+/** Valor desconhecido cai em `historico`: na dúvida, NÃO dispara. */
+export function origemSegura(valor: unknown): OrigemMensagem {
+  return valor === "aovivo" ? "aovivo" : "historico"
+}

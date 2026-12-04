@@ -18,6 +18,7 @@ import {
   MIDIA_RETENCAO_DIAS,
   escolherVinculo,
   variantesTelefone,
+  type OrigemMensagem,
   type TipoMensagem,
 } from "./mensagens-core"
 
@@ -213,6 +214,8 @@ export type MensagemEntrada = {
   midiaNome: string | null
   midiaTamanho: number | null
   enviadaEm: Date
+  /** aovivo = chegou por messages.upsert; historico = qualquer sincronização. */
+  origem: OrigemMensagem
 }
 
 /**
@@ -242,6 +245,7 @@ export async function gravarMensagem(userId: number, m: MensagemEntrada): Promis
         midiaNome: m.midiaNome,
         midiaTamanho: m.midiaTamanho,
         enviadaEm: m.enviadaEm,
+        origem: m.origem,
       },
       select: { id: true },
     })

@@ -61,6 +61,7 @@ import {
   nomeDeArquivo,
   paraNumero,
   type MensagemWa,
+  type OrigemMensagem,
 } from "./mensagens-core"
 import {
   INGESTAO_JOB_MAX_MS,
@@ -429,6 +430,7 @@ class Sessao {
         const stats = await this.aoMensagens(
           h.messages ?? [],
           limiteDoHistorico(h.syncType, new Date(), sessao?.historicoDias),
+          "historico",
         )
         // Resposta a um pedido NOSSO (histórico ou lacuna): registra o
         // resultado e decide se a lacuna fechou.
@@ -439,7 +441,7 @@ class Sessao {
     // pode ser o ponto de partida que faltava para preencher uma lacuna.
     sock.ev.on("messages.upsert", (u) => {
       this.enfileirar("mensagens", async () => {
-        await this.aoMensagens(u.messages ?? [], null)
+        await this.aoMensagens(u.messages ?? [], null, "aovivo")
       })
       this.agendarLacunas(10_000)
     })
@@ -583,7 +585,11 @@ class Sessao {
     }
   }
 
-  private async aoMensagens(msgs: WAMessage[], limite: Date | null): Promise<Map<number, StatsChat>> {
+  private async aoMensagens(
+    msgs: WAMessage[],
+    limite: Date | null,
+    origem: OrigemMensagem,
+  ): Promise<Map<number, StatsChat>> {
     // Âncora por conversa, acumulada e gravada UMA vez no fim: um trecho do
     // histórico traz milhares de mensagens, e escrever a cada uma seria uma
     // consulta por mensagem só para andar um passo para trás.
@@ -678,6 +684,7 @@ class Sessao {
           : null,
         midiaTamanho: classificada.midia?.tamanho ?? null,
         enviadaEm: quando,
+        origem,
       })
       contar(cache.id, quando, msg.key, !!mensagemId)
       // null = já estava gravada (reenvio, ou o mesmo conteúdo chegando pelo

@@ -42,3 +42,14 @@ describe("configuração do disparo de WhatsApp", () => {
     expect(automacaoEscritaSchema.safeParse({}).success).toBe(true)
   })
 })
+
+import { origemSegura } from "@/lib/whatsapp/mensagens-core"
+
+describe("origem da mensagem", () => {
+  it("só 'aovivo' dispara; qualquer outra coisa é histórico (na dúvida, não dispara)", () => {
+    expect(origemSegura("aovivo")).toBe("aovivo")
+    expect(origemSegura("historico")).toBe("historico")
+    expect(origemSegura(undefined)).toBe("historico")
+    expect(origemSegura("AOVIVO")).toBe("historico")
+  })
+})
