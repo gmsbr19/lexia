@@ -60,6 +60,12 @@ export function lerIds(json: string | null | undefined): number[] {
   }
 }
 
+/** Os balões repetidos na chamada são IDÊNTICOS aos salvos (mesma ordem, texto aparado)? */
+export function baloesIguais(salvos: string[], recebidos: unknown): boolean {
+  const b = normalizarBaloes(recebidos)
+  return b.ok && b.baloes.length === salvos.length && b.baloes.every((x, i) => x === salvos[i])
+}
+
 // ── Utilizável? ─────────────────────────────────────────────────────────────
 
 export type ProblemaRascunho = "nao_aguardando" | "vencido"

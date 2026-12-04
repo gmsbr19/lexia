@@ -15,6 +15,7 @@ import {
   tokenUtil,
 } from "@/lib/whatsapp/rascunho-core"
 import { concluirLote, disparoExpirou, iniciarLote, ocupaAVez } from "@/lib/whatsapp/disparo-core"
+import { baloesIguais } from "@/lib/whatsapp/rascunho-core"
 
 const T0 = new Date("2026-12-04T12:00:00Z")
 const depois = (ms: number) => new Date(T0.getTime() + ms)
@@ -145,5 +146,20 @@ describe("comando enviar", () => {
   it("é um toque com userId; sem userId é descartado", () => {
     expect(lerComando(JSON.stringify({ tipo: "enviar", userId: 3 }))).toEqual({ tipo: "enviar", userId: 3 })
     expect(lerComando(JSON.stringify({ tipo: "enviar" }))).toBeNull()
+  })
+})
+
+describe("envio aprovado no chat: balões idênticos ao rascunho", () => {
+  const salvos = ["Oi, Maria!", "Segue o documento."]
+  it("aceita o mesmo texto (espaços nas pontas não contam)", () => {
+    expect(baloesIguais(salvos, ["  Oi, Maria!", "Segue o documento.  "])).toBe(true)
+  })
+  it("recusa texto alterado, ordem trocada, balão a mais ou a menos e entrada inválida", () => {
+    expect(baloesIguais(salvos, ["Oi, Maria!", "Segue o contrato."])).toBe(false)
+    expect(baloesIguais(salvos, ["Segue o documento.", "Oi, Maria!"])).toBe(false)
+    expect(baloesIguais(salvos, ["Oi, Maria!"])).toBe(false)
+    expect(baloesIguais(salvos, [...salvos, "Extra"])).toBe(false)
+    expect(baloesIguais(salvos, "Oi")).toBe(false)
+    expect(baloesIguais(salvos, [])).toBe(false)
   })
 })

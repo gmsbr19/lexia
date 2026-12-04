@@ -164,6 +164,10 @@ This Next (16.2.6) has breaking changes vs. training data — consult
   24 h); a página exige o login do dono e o envio só acontece no clique (`POST /api/whatsapp/aprovar/[token]`, `aprovarEnvio`).
   **Endpoint MCP da rotina** `/api/mcp-automacao` (`LEXIA_MCP_AUTOMACAO_TOKEN`, roda como o `userId` de `whatsapp.automacao`,
   auditoria `origem: automacao`): só leitura + lote + rascunhos + criar/concluir tarefa + anotar cliente (`perfil-automacao.ts`).
+  **REVISÃO (04/12, pedido do Thiago): a aprovação é NA CONVERSA com a sessão da rotina** — ela mostra a sugestão no chat, espera o
+  "pode enviar" e chama `whatsapp_enviar` (no endpoint da rotina, `enviarRascunhoNoChat`). O servidor NÃO prova aprovação humana
+  (é instrução da rotina, não código); trava: balões IDÊNTICOS ao rascunho salvo, só na conversa dele, aguardando/<24 h/não superado,
+  lote já concluído, 1 vez por rascunho. Editar = `whatsapp_rascunho_editar` e enviar o texto final. A página/link ficam como alternativa.
   **Núcleos puros testados:** `rascunho-core.ts` (balões, 24 h, superado = `deMim` com `envioId` nulo, token, limite/min),
   `disparo-core.ts` (pendente→disparado→em_andamento→concluido|expirado; 2ª sessão recusada por reivindicação atômica),
   `automacao-core.ts` (config `whatsapp.automacao`, tudo automático DESLIGADO por padrão; teto de disparos POR HORA, a API limita 30/h).

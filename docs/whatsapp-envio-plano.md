@@ -40,7 +40,12 @@ implementação.
 8. **Aprovação: PLANO B (decidido em 04/12 após o teste da rotina).** A sessão da
    rotina NÃO parou em nenhuma ferramenta (quem_sou_eu, criar_tarefa e
    concluir_tarefa rodaram direto), então "pedir aprovação" não é barreira.
-   Consequências:
+   **Revisão (04/12, a pedido do Thiago): a aprovação é NA CONVERSA com a sessão da rotina**, não na página.
+   A sessão mostra a sugestão no chat, espera o "pode enviar" e só então chama `whatsapp_enviar` (de volta ao
+   endpoint da rotina). O servidor NÃO prova aprovação humana; ele limita o estrago: texto IDÊNTICO ao rascunho
+   salvo (edição = `whatsapp_rascunho_editar` antes), só na conversa do rascunho, rascunho aguardando/<24 h/não
+   superado, lote já concluído, uma vez por rascunho, limite por minuto. A página de link fica como alternativa.
+   Consequências do teste:
    - `whatsapp_enviar` e `financeiro_desfazer_baixa` NÃO entram no MCP.
    - `whatsapp_rascunho_criar` devolve `linkAprovacao` = `/whatsapp/aprovar/{token}`.
      Token aleatório, de uso único, válido por 24 h, guardado só como hash. A

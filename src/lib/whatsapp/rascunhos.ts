@@ -17,6 +17,7 @@ import {
   TOKEN_VALIDADE_MS,
   foiSuperado,
   gerarTokenAprovacao,
+  baloesIguais,
   hashToken,
   lerIds,
   lerLista,
@@ -344,17 +345,20 @@ export async function aprovarEnvio(
   })
   if (claim.count !== 1) throw new UserError("Este link já foi usado.")
 
-  const disparoId = (await prisma.whatsappRascunho.findUnique({ where: { id: r.id }, select: { disparoId: true } }))?.disparoId ?? null
+  return enfileirarEEsperar(userId, r.id, r.chatId, final, email)
+}
+
+/** Grava o envio `pendente`, toca o worker e espera um pouco pelo resultado. */
+async function enfileirarEEsperar(
+  userId: number,
+  rascunhoId: number,
+  chatId: number,
+  final: string[],
+  aprovadoPor: string,
+): Promise<ResultadoEnvio> {
+  const disparoId = (await prisma.whatsappRascunho.findUnique({ where: { id: rascunhoId }, select: { disparoId: true } }))?.disparoId ?? null
   const envio = await prisma.whatsappEnvio.create({
-    data: {
-      userId,
-      chatId: r.chatId,
-      rascunhoId: r.id,
-      disparoId,
-      tipo: "aprovado",
-      baloes: JSON.stringify(final),
-      aprovadoPor: email,
-    },
+    data: { userId, chatId, rascunhoId, disparoId, tipo: "aprovado", baloes: JSON.stringify(final), aprovadoPor },
     select: { id: true },
   })
   await publicarComando({ tipo: "enviar", userId })
@@ -370,6 +374,51 @@ export async function aprovarEnvio(
     }
   }
   return { estado: "enviando", envioId: envio.id }
+}
+
+/** Marca de quem aprovou quando a aprovação foi dada na conversa com o Claude. */
+export const APROVADO_NO_CHAT = "claude-chat"
+
+/**
+ * Aprovação NA CONVERSA com o Claude (sessão da rotina). O usuário diz "aprovo" no chat e a
+ * sessão chama `whatsapp_enviar`. O servidor NÃO consegue provar que foi uma pessoa quem aprovou —
+ * a aprovação é garantida pela instrução da rotina, não por código. O que o servidor impõe, para
+ * limitar o estrago de uma sessão induzida por texto de terceiros:
+ *  • só texto IDÊNTICO ao rascunho salvo, e só na conversa do rascunho (edição = `whatsapp_rascunho_editar`
+ *    antes, para o texto final ficar registrado);
+ *  • rascunho aguardando, com menos de 24 h e não superado;
+ *  • o lote do rascunho já concluído (`whatsapp_concluir_lote` antes de enviar);
+ *  • uma vez por rascunho; WhatsApp conectado; limite por minuto no worker.
+ */
+export async function enviarRascunhoNoChat(
+  userId: number,
+  entrada: { rascunhoId: number; chatId: number; baloes: unknown },
+  agora = new Date(),
+): Promise<ResultadoEnvio> {
+  const r = await meuRascunho(userId, entrada.rascunhoId)
+  if (r.chatId !== entrada.chatId) throw new UserError("`chatId` não é o da conversa deste rascunho.")
+  exigirAguardando(r, agora)
+  if (await superarSeRespondeu(r)) throw new UserError(textoDoProblema("superado", "nao_aguardando"))
+  const salvos = lerLista(r.baloes)
+  if (!baloesIguais(salvos, entrada.baloes)) {
+    throw new UserError("Os balões não são idênticos ao rascunho salvo. Se o usuário pediu mudança, use `whatsapp_rascunho_editar` e envie o texto final.")
+  }
+  if (r.disparoId) {
+    const d = await prisma.whatsappDisparo.findUnique({ where: { id: r.disparoId }, select: { status: true } })
+    if (d?.status === "em_andamento" || d?.status === "disparado") {
+      throw new UserError("Conclua o lote com `whatsapp_concluir_lote` antes de enviar: primeiro mostre as sugestões ao usuário e espere a aprovação dele no chat.")
+    }
+  }
+  const sessao = await getSessaoView(userId)
+  if (sessao.status !== "conectado" || !sessao.workerOnline) {
+    throw new UserError("O WhatsApp não está conectado agora. Avise o usuário; não tente de novo em seguida.")
+  }
+  const claim = await prisma.whatsappRascunho.updateMany({
+    where: { id: r.id, userId, status: "aguardando", tokenUsadoEm: null },
+    data: { tokenUsadoEm: agora },
+  })
+  if (claim.count !== 1) throw new UserError("Este rascunho já foi usado.")
+  return enfileirarEEsperar(userId, r.id, r.chatId, salvos, APROVADO_NO_CHAT)
 }
 
 /** "Descartar" na página. */

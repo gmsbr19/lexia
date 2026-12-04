@@ -25,6 +25,8 @@ export const WHATSAPP_AUTOMACAO: ReadonlySet<string> = new Set([
   "whatsapp_rascunho_criar",
   "whatsapp_rascunho_editar",
   "whatsapp_rascunho_descartar",
+  // Envia SÓ o rascunho já salvo, idêntico, com o lote concluído. A aprovação é do usuário, no chat da sessão.
+  "whatsapp_enviar",
   // Fases 3–4 (modelo fixo do código, sem texto livre) entram aqui quando existirem:
   "whatsapp_enviar_automatico",
   "financeiro_baixa_automatica",

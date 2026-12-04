@@ -34,13 +34,13 @@ describe("perfil da rotina (automação)", () => {
     for (const n of ["whatsapp_lote", "whatsapp_concluir_lote", "whatsapp_rascunho_criar", "whatsapp_rascunho_editar", "whatsapp_rascunho_descartar", "whatsapp_marcar_tratadas", "whatsapp_ler_conversa"]) {
       expect(whatsappPermitidaNaAutomacao(n), n).toBe(true)
     }
-    for (const n of ["whatsapp_monitorar", "whatsapp_vincular_cliente", "whatsapp_buscar_anteriores", "whatsapp_sincronizar", "whatsapp_enviar"]) {
+    for (const n of ["whatsapp_monitorar", "whatsapp_vincular_cliente", "whatsapp_buscar_anteriores", "whatsapp_sincronizar"]) {
       expect(whatsappPermitidaNaAutomacao(n), n).toBe(false)
     }
   })
 
-  it("não existe ferramenta de envio livre na lista, nem desfazer baixa", () => {
-    expect(WHATSAPP_AUTOMACAO.has("whatsapp_enviar")).toBe(false)
+  it("envia só pelo whatsapp_enviar (rascunho idêntico, aprovado no chat); sem desfazer baixa", () => {
+    expect(WHATSAPP_AUTOMACAO.has("whatsapp_enviar")).toBe(true)
     expect(WHATSAPP_AUTOMACAO.has("financeiro_desfazer_baixa")).toBe(false)
     expect([...ESCRITA_REGISTRY_AUTOMACAO].sort()).toEqual(["anotar_cliente", "concluir_tarefa", "criar_tarefa"])
   })
