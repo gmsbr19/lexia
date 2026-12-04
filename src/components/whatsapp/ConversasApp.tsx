@@ -12,7 +12,7 @@ import { useCallback, useEffect, useRef, useState } from "react"
 import { Icon } from "@/components/crm/crm-icons"
 import { apiSend } from "@/lib/client/api"
 import { toast } from "@/lib/client/toast"
-import type { ConversaView, LeituraConversa, MensagemView } from "@/lib/whatsapp/conversas"
+import type { ConversaView, LeituraConversa, MensagemView, RascunhoPendenteView } from "@/lib/whatsapp/conversas"
 import type { SessaoView } from "@/lib/whatsapp/tipos"
 
 type ClienteOpt = { id: number; nome: string }
@@ -202,6 +202,16 @@ export function ConversasApp({
       /* o apiSend já avisou */
     } finally {
       setOcupadoId(null)
+    }
+  }
+
+  const descartarRascunho = async (rascunhoId: number) => {
+    try {
+      await apiSend("/api/whatsapp/rascunhos/" + rascunhoId + "/descartar", "POST")
+      toast("Rascunho descartado")
+      setLeitura((l) => (l ? { ...l, rascunhos: l.rascunhos.filter((r) => r.id !== rascunhoId) } : l))
+    } catch {
+      /* o apiSend já avisou */
     }
   }
 
@@ -421,7 +431,12 @@ export function ConversasApp({
             )}
 
             {abertaId === c.id && (
-              <Mensagens lendo={lendo} mensagens={leitura?.mensagens ?? []} />
+              <Mensagens
+                lendo={lendo}
+                mensagens={leitura?.mensagens ?? []}
+                rascunhos={leitura?.rascunhos ?? []}
+                onDescartar={descartarRascunho}
+              />
             )}
           </section>
         ))}
@@ -538,7 +553,17 @@ function Vinculo({
   )
 }
 
-function Mensagens({ lendo, mensagens }: { lendo: boolean; mensagens: MensagemView[] }) {
+function Mensagens({
+  lendo,
+  mensagens,
+  rascunhos,
+  onDescartar,
+}: {
+  lendo: boolean
+  mensagens: MensagemView[]
+  rascunhos: RascunhoPendenteView[]
+  onDescartar: (id: number) => void
+}) {
   return (
     <div
       style={{
@@ -551,6 +576,30 @@ function Mensagens({ lendo, mensagens }: { lendo: boolean; mensagens: MensagemVi
         gap: 8,
       }}
     >
+      {rascunhos.map((r) => (
+        <div
+          key={`r${r.id}`}
+          style={{
+            border: "1px dashed var(--border-strong)",
+            borderRadius: 10,
+            padding: "8px 10px",
+            fontSize: 13,
+            display: "grid",
+            gap: 6,
+          }}
+        >
+          <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+            <span style={seloClaude}>Claude · rascunho</span>
+            <span style={{ fontSize: 12, color: "var(--text-muted)" }}>Aguardando sua aprovação — o link está no resumo da sessão do Claude</span>
+            <span style={{ flex: 1 }} />
+            <button type="button" style={{ ...botaoMini }} onClick={() => onDescartar(r.id)}>Descartar</button>
+          </div>
+          {r.baloes.map((b, i) => (
+            <div key={i} style={{ whiteSpace: "pre-wrap" }}>{b}</div>
+          ))}
+          <div style={{ fontSize: 11, color: "var(--text-subtle)" }}>{r.motivo} · vale até {dataBr(r.expiraEm)}</div>
+        </div>
+      ))}
       {lendo && <span style={{ fontSize: 12, color: "var(--text-subtle)" }}>Carregando…</span>}
       {!lendo && mensagens.length === 0 && (
         <span style={{ fontSize: 12, color: "var(--text-subtle)" }}>Nenhuma mensagem gravada desta conversa.</span>
@@ -568,6 +617,11 @@ function Mensagens({ lendo, mensagens }: { lendo: boolean; mensagens: MensagemVi
             fontSize: 13,
           }}
         >
+          {m.claude && (
+            <div style={{ marginBottom: 3 }}>
+              <span style={seloClaude}>{m.claude === "automatico" ? "Claude automático" : "Claude"}</span>
+            </div>
+          )}
           {m.autorNome && !m.deMim && (
             <div style={{ fontSize: 11, color: "var(--text-subtle)", marginBottom: 2 }}>{m.autorNome}</div>
           )}
@@ -601,6 +655,26 @@ function Mensagens({ lendo, mensagens }: { lendo: boolean; mensagens: MensagemVi
       ))}
     </div>
   )
+}
+
+const seloClaude: React.CSSProperties = {
+  fontSize: 10.5,
+  padding: "1px 7px",
+  borderRadius: 6,
+  background: "var(--accent-soft, var(--bg-sunken))",
+  color: "var(--accent-strong)",
+  fontWeight: 500,
+}
+
+const botaoMini: React.CSSProperties = {
+  appearance: "none",
+  border: "1px solid var(--border-strong)",
+  borderRadius: 6,
+  background: "transparent",
+  color: "var(--text)",
+  fontSize: 11,
+  padding: "2px 8px",
+  cursor: "pointer",
 }
 
 function Picker({

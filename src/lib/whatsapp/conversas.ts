@@ -13,6 +13,7 @@ import { aEnfileirarHistorico, clientesComCasoAtivo, podePedirHistorico, sugereM
 import { podePreencher } from "./lacunas-core"
 import { formatarTelefone, truncarTexto, type TipoMensagem } from "./mensagens-core"
 import { assinarMidia, caminhoMidia, derivarChaveMidia } from "./midia-link"
+import { rascunhosDaConversa } from "./rascunhos"
 import { chaveAuth, getSessaoView, publicarComando } from "./sessoes"
 
 /** Teto de conversas devolvidas para a página (a lista é navegada por busca). */
@@ -64,6 +65,8 @@ export type MensagemView = {
   enviadaEm: string
   tratadaEm: string | null
   midia: { nome: string | null; mime: string | null; tamanho: number | null; url: string | null } | null
+  /** Saiu pelo Lexia (selo "Claude"): aprovado por você na página, ou automático. null = escrita por você/contato. */
+  claude: "aprovado" | "automatico" | null
 }
 
 const SELECT_CHAT = {
@@ -215,7 +218,10 @@ async function minhaConversa(userId: number, chatId: number) {
   return chat
 }
 
-export type LeituraConversa = { conversa: ConversaView; mensagens: MensagemView[] }
+/** Rascunho aguardando aprovação (o link só existe no resumo da sessão: aqui só se vê e se descarta). */
+export type RascunhoPendenteView = { id: number; baloes: string[]; motivo: string; criadoEm: string; expiraEm: string }
+
+export type LeituraConversa = { conversa: ConversaView; mensagens: MensagemView[]; rascunhos: RascunhoPendenteView[] }
 
 /**
  * Painel de leitura da página: as últimas mensagens gravadas, em ordem
@@ -242,6 +248,7 @@ export async function lerConversa(
       enviadaEm: true,
       tratadaEm: true,
       midia: { select: { tamanho: true } },
+      envio: { select: { tipo: true } },
     },
     orderBy: { enviadaEm: "desc" },
     take: Math.min(Math.max(limite, 1), MAX_MENSAGENS_PAGINA),
@@ -256,6 +263,7 @@ export async function lerConversa(
     texto: truncarTexto(m.texto),
     enviadaEm: m.enviadaEm.toISOString(),
     tratadaEm: m.tratadaEm?.toISOString() ?? null,
+    claude: m.envio ? (m.envio.tipo === "automatico" ? "automatico" : "aprovado") : null,
     midia: m.midiaMime || m.midiaNome || m.midiaTamanho
       ? {
           nome: m.midiaNome,
@@ -267,7 +275,14 @@ export async function lerConversa(
         }
       : null,
   }))
-  return { conversa: paraView(chat), mensagens }
+  const rascunhos = (await rascunhosDaConversa(userId, chatId)).map((r) => ({
+    id: r.id,
+    baloes: r.baloes,
+    motivo: r.motivo,
+    criadoEm: r.criadoEm.toISOString(),
+    expiraEm: r.expiraEm.toISOString(),
+  }))
+  return { conversa: paraView(chat), mensagens, rascunhos }
 }
 
 /** Resultado de marcar: a conversa e se o passado dela entrou na fila. */
