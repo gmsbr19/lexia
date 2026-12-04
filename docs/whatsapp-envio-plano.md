@@ -81,27 +81,27 @@ Pontos menores:
 - [x] Teste da rotina (04/12): a sessão não para em aprovação → plano B (ver
       decisão 8). A rotina de teste do chat não aceita gatilho de API; a de
       verdade será criada em claude.ai/code/routines pelo Thiago.
-- [ ] `AppSetting` `whatsapp.automacao` (Zod): usuário da rotina, espera e teto do
+- [x] `AppSetting` `whatsapp.automacao` (Zod): usuário da rotina, espera e teto do
       lote, expediente, teto diário, teto de valor, chaves de envio automático e de
       baixa automática (desligadas por padrão).
-- [ ] Migração aditiva única: `WhatsappMensagem.origem` + `envioId`;
+- [x] Migração aditiva única: `WhatsappMensagem.origem` + `envioId`;
       `WhatsappDisparo`, `WhatsappRascunho`, `WhatsappEnvio`, `BaixaAutomatica`
       (hash único), `FavorecidoEscritorio`.
-- [ ] Worker grava `origem` na ingestão.
+- [x] Worker grava `origem` na ingestão.
 
 ### Fase 1 — Rascunho e envio aprovado (só texto)
-- [ ] Núcleo puro do rascunho: estados, validade de 24 h, igualdade dos campos com
+- [x] Núcleo puro do rascunho: estados, validade de 24 h, igualdade dos campos com
       o rascunho salvo, regra de superado. Testes.
-- [ ] Worker: fila de envio (balões com 1–2 s, citação), cópia marcada com
+- [x] Worker: fila de envio (balões com 1–2 s, citação), cópia marcada com
       `envioId`, rascunho superado ao ingerir `deMim` com `envioId` nulo.
-- [ ] MCP (fábrica escopada por usuário em `lib/mcp/whatsapp.ts`):
+- [x] MCP (fábrica escopada por usuário em `lib/mcp/whatsapp.ts`):
       `whatsapp_lote`, `whatsapp_concluir_lote`, `whatsapp_rascunho_criar`
       (devolve `linkAprovacao`), `whatsapp_rascunho_editar`,
       `whatsapp_rascunho_descartar`. SEM `whatsapp_enviar`. Auditoria com origem.
-- [ ] Endpoint MCP `/api/mcp-automacao` (perfil da rotina, ver decisão 8).
-- [ ] Página `/whatsapp/aprovar/{token}` + rotas de enviar/editar/descartar.
-- [ ] Tela da conversa: rascunhos pendentes e histórico com selo "Claude".
-- [ ] Rota de administrador para criar um disparo à mão (teste).
+- [x] Endpoint MCP `/api/mcp-automacao` (perfil da rotina, ver decisão 8).
+- [x] Página `/whatsapp/aprovar/{token}` + rotas de enviar/editar/descartar.
+- [x] Tela da conversa: rascunhos pendentes e histórico com selo "Claude".
+- [x] Rota de administrador para criar um disparo à mão (teste).
 
 ### Fase 2 — Detector, disparador e rotina
 - [ ] Núcleo puro do detector com tabela de casos: conversa pronta, teto do lote,

@@ -156,6 +156,24 @@ This Next (16.2.6) has breaking changes vs. training data — consult
 (streaming route handlers, caching, runtime).
 
 ## 11. Latest state & user action
+- **WhatsApp · ENVIO, fases 0 e 1 (04/12/2026, VERIFIED tsc 0, 1264 testes, eslint limpo; migrações ADITIVAS
+  `20261204120000_whatsapp_envio_fundacoes` e `20261204130000_whatsapp_rascunho_token` — NÃO aplicadas localmente).**
+  Spec: docs/whatsapp-envio-briefing.md + docs/whatsapp-envio-plano.md. **PLANO B decidido após o teste da rotina:** a sessão
+  da rotina NÃO para em aprovação (rodou criar_tarefa direto), então `whatsapp_enviar` e `financeiro_desfazer_baixa` NÃO existem
+  no MCP. `whatsapp_rascunho_criar` devolve `linkAprovacao` = `/whatsapp/aprovar/{token}` (256 bits, só o HASH no banco, uso único,
+  24 h); a página exige o login do dono e o envio só acontece no clique (`POST /api/whatsapp/aprovar/[token]`, `aprovarEnvio`).
+  **Endpoint MCP da rotina** `/api/mcp-automacao` (`LEXIA_MCP_AUTOMACAO_TOKEN`, roda como o `userId` de `whatsapp.automacao`,
+  auditoria `origem: automacao`): só leitura + lote + rascunhos + criar/concluir tarefa + anotar cliente (`perfil-automacao.ts`).
+  **Núcleos puros testados:** `rascunho-core.ts` (balões, 24 h, superado = `deMim` com `envioId` nulo, token, limite/min),
+  `disparo-core.ts` (pendente→disparado→em_andamento→concluido|expirado; 2ª sessão recusada por reivindicação atômica),
+  `automacao-core.ts` (config `whatsapp.automacao`, tudo automático DESLIGADO por padrão; teto de disparos POR HORA, a API limita 30/h).
+  **Worker:** fila de envio no banco (`WhatsappEnvio` pendente → comando `enviar` = só um toque, também drena ao conectar), balões 1–2 s,
+  citação só no 1º, id registrado ANTES de enviar (a cópia volta como `deMim` marcada com `envioId`); prazo estourado = `incerto`,
+  NUNCA reenvia. `WhatsappMensagem.origem` (aovivo|historico) gravada na ingestão. **Fase 2 NÃO feita** (detector, disparador,
+  cliente da API `POST /v1/claude_code/routines/{trig_…}/fire`, `anthropic-version: 2026-10-21`). Teste à mão: admin
+  `POST /api/whatsapp/disparos {chatIds}` → texto `disparoId=N` → `whatsapp_lote`. **User action:** aplicar as 2 migrações
+  (produção: no boot); definir `whatsapp.automacao.userId` (`PUT /api/whatsapp/automacao`) e `LEXIA_MCP_AUTOMACAO_TOKEN`;
+  deploy do `lexia` E do worker. **Não verificado por mim:** envio real pelo celular, página de aprovação no navegador.
 - **WhatsApp · registro de eventos de conexão + `whatsapp_eventos` no MCP (02/12/2026, VERIFIED tsc 0, 1238 testes, eslint
   limpo, SEM migração).** Feedback do Claude conectado: quedas sem rastro no AuditLog, `whatsapp.conectar` de hora em hora sem
   saber se manual ou automático, rajada em 01/12. **Leitura:** TODO `whatsapp.conectar` vem da rota do botão Conectar = clique
