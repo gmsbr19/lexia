@@ -121,7 +121,7 @@ Pontos menores:
       rotina e 100/h na conta — o teto do disparador é POR HORA (não diário).
 - [x] Avisos no Lexia: teto diário atingido e contador "aguardando aprovação" com o
       `sessionUrl`.
-- [ ] Tela de configurações (parte 1) — por ora só `PUT /api/whatsapp/automacao` (admin).
+- [x] Tela de configurações (parte 1): `/whatsapp/automacao` (admin), link em Configurações → WhatsApp.
 - [ ] Criar a rotina (passo a passo e prompt em docs/whatsapp-rotina-prompt.md)
 - [ ] (ver acima) Criar a rotina e o prompt (com `concluir_lote` antes das aprovações).
 

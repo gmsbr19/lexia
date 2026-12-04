@@ -2586,6 +2586,22 @@ export function CrmSettings({
             )}
           </div>
         </div>
+        {role === "admin" && situacao !== "off" && (
+          <div className="card" style={{ overflow: "hidden", marginTop: 12 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 12, padding: "12px 14px" }}>
+              <Icon name="messageCircle" size={16} style={{ color: "var(--text-muted)" }} />
+              <div style={{ flex: 1 }}>
+                <div style={{ fontSize: 13, fontWeight: 500, color: "var(--text)" }}>Rotina do Claude</div>
+                <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                  Quando as mensagens recebidas viram um lote e abrem uma sessão (só administrador).
+                </div>
+              </div>
+              <a href="/whatsapp/automacao" className="btn" style={{ fontSize: 12, textDecoration: "none", whiteSpace: "nowrap" }}>
+                Configurar
+              </a>
+            </div>
+          </div>
+        )}
         <SectionSub>
           O endereço direto é <code style={{ fontFamily: "var(--font-mono)" }}>/whatsapp/conectar</code> — é ele que
           se manda para quem vai ligar o conector do Claude.
