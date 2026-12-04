@@ -22,7 +22,9 @@ import { executeTool, type ExecDeps } from "./exec"
 import { identidadeTools, type IdentidadeDaChamada } from "./identidade"
 import { sqlTools } from "./sql"
 import { annotationsFor, expoeWhatsapp, selectMcpTools } from "./tools"
+import { registryPermitidaNaAutomacao, whatsappPermitidaNaAutomacao } from "./perfil-automacao"
 import { whatsappTools } from "./whatsapp"
+import { whatsappEnvioTools } from "./whatsapp-envio"
 
 const deps: ExecDeps = { audit: writeAudit, rateLimit: assertRateLimit }
 
@@ -44,6 +46,11 @@ export interface ChamadaMcp {
    */
   userId?: number | null
   identidade: IdentidadeDaChamada
+  /**
+   * `automacao` = o endpoint da ROTINA: só leitura, lote, rascunhos, tarefas e anotação
+   * (ver perfil-automacao.ts). Padrão: conector completo.
+   */
+  perfil?: "completo" | "automacao"
 }
 
 /**
@@ -54,15 +61,33 @@ export interface ChamadaMcp {
 export function criarRegistrador(chamada: ChamadaMcp): (server: McpServer) => Promise<void> {
   return async function registerLexiaTools(server: McpServer): Promise<void> {
     const { user, userId, identidade } = chamada
+    const automacao = chamada.perfil === "automacao"
+    // Na automação toda auditoria leva a origem, para separar o que a rotina fez do que a pessoa fez.
+    const depsDaChamada: ExecDeps = automacao
+      ? {
+          ...deps,
+          audit: (email, e, ip) =>
+            deps.audit(email, { ...e, payload: { ...((e.payload as object | null) ?? {}), origem: "automacao" } }, ip),
+        }
+      : deps
     const processosOk = processosHabilitado(await getModulosConfig())
     const registry = user ? selectMcpTools(user.role, processosOk) : []
-    const tools: AgentTool[] = [
-      ...registry,
-      ...(env.LEXIA_MCP_SQL === "on" ? sqlTools : []),
-      // Fase 4: só com usuário REAL (OAuth) e com o módulo configurado.
-      ...(expoeWhatsapp(userId, whatsappHabilitado()) ? whatsappTools(userId!, deps.audit) : []),
-      ...identidadeTools(identidade),
-    ]
+    const whats = expoeWhatsapp(userId, whatsappHabilitado())
+      ? [...whatsappTools(userId!, depsDaChamada.audit), ...whatsappEnvioTools(userId!, depsDaChamada.audit)]
+      : []
+    const tools: AgentTool[] = automacao
+      ? [
+          ...registry.filter(registryPermitidaNaAutomacao),
+          ...whats.filter((t) => whatsappPermitidaNaAutomacao(t.name)),
+          ...identidadeTools(identidade),
+        ]
+      : [
+          ...registry,
+          ...(env.LEXIA_MCP_SQL === "on" ? sqlTools : []),
+          // Fase 4: só com usuário REAL (OAuth) e com o módulo configurado.
+          ...whats,
+          ...identidadeTools(identidade),
+        ]
 
     for (const tool of tools) {
       server.registerTool(
@@ -84,7 +109,7 @@ export function criarRegistrador(chamada: ChamadaMcp): (server: McpServer) => Pr
               isError: true,
             }
           }
-          return executeTool(tool, args, user, ctx.mcpReq.signal, deps)
+          return executeTool(tool, args, user, ctx.mcpReq.signal, depsDaChamada)
         },
       )
     }

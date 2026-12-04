@@ -8,7 +8,7 @@
 import { z } from "zod"
 import { defineTool, type AgentTool } from "@/lib/lexia/agent/types"
 
-export type ViaAutenticacao = "oauth" | "token-estatico"
+export type ViaAutenticacao = "oauth" | "token-estatico" | "automacao"
 
 export interface IdentidadeDaChamada {
   via: ViaAutenticacao

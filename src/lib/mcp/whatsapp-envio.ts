@@ -1,0 +1,210 @@
+// WhatsApp · envio — fase 1: o ciclo do lote e os RASCUNHOS. SERVER ONLY.
+//
+// NENHUMA ferramenta daqui envia mensagem. `whatsapp_rascunho_criar` cria o
+// rascunho e devolve um LINK de aprovação (plano B, docs/whatsapp-envio-plano.md
+// decisão 8): o Thiago abre o link logado e aprova na página do Lexia. Não
+// existe `whatsapp_enviar` no MCP.
+//
+// Fábrica amarrada ao usuário DESTA requisição, como `whatsappTools`: nenhuma
+// ferramenta aceita `userId`, e id de outro usuário responde "não encontrado".
+import { z } from "zod"
+import { prisma } from "@/lib/db"
+import { defineTool, type AgentTool } from "@/lib/lexia/agent/types"
+import { baseUrl } from "@/lib/notificacoes/email/mailer"
+import { assumirDisparo, concluirDisparo, criarRascunho, descartarRascunho, editarRascunho } from "@/lib/whatsapp/rascunhos"
+import * as core from "@/lib/whatsapp/mcp-core"
+import { caminhoAprovacao, RASCUNHO_VALIDADE_MS, BALOES_MAX, BALAO_MAX_CHARS } from "@/lib/whatsapp/rascunho-core"
+import { formatarTelefone } from "@/lib/whatsapp/mensagens-core"
+import type { ExecDeps } from "./exec"
+import { AVISO_CURTO, SELECT_MSG, comAuditoria, paraSaida, rotulo, type MsgRow } from "./whatsapp"
+
+/** Quantas mensagens ANTERIORES às novas entram como contexto, por conversa. */
+const CONTEXTO_MSGS = 20
+
+const baloesSchema = z
+  .array(z.string().min(1).max(BALAO_MAX_CHARS))
+  .min(1)
+  .max(BALOES_MAX)
+  .describe(`Uma mensagem por item, na ordem em que saem (até ${BALOES_MAX}). O Thiago escreve em várias mensagens curtas.`)
+
+export function whatsappEnvioTools(userId: number, audit: ExecDeps["audit"]): AgentTool[] {
+  const auditar = comAuditoria(audit)
+  return [
+    defineTool({
+      name: "whatsapp_lote",
+      description:
+        "Assume um DISPARO e devolve as conversas do lote: as mensagens novas, ~20 anteriores como contexto, o contato " +
+        "vinculado (e se o vínculo é confirmado, manual ou só sugerido) e os anexos. Chame PRIMEIRO, com o `disparoId` " +
+        "recebido. Só uma sessão pode assumir cada disparo: se vier recusa, encerre — não tente de novo. " +
+        "Nada sai sozinho: para responder, crie um rascunho. " +
+        AVISO_CURTO,
+      schema: z.object({ disparoId: z.number().int().positive().describe("Id do disparo recebido no texto da rotina") }).strict(),
+      kind: "mutation",
+      resumo: (input) => `Assumir o disparo #${(input as { disparoId: number }).disparoId} de WhatsApp`,
+      async run(ctx, input) {
+        const d = await assumirDisparo(userId, input.disparoId)
+        const novas = d.mensagemIds.length
+          ? await prisma.whatsappMensagem.findMany({
+              where: { userId, id: { in: d.mensagemIds } },
+              select: SELECT_MSG,
+              orderBy: [{ enviadaEm: "asc" }, { id: "asc" }],
+            })
+          : []
+        const chatIds = [...new Set([...d.chatIds, ...novas.map((m) => m.chatId)])]
+        const chats = await prisma.whatsappChat.findMany({
+          where: { userId, id: { in: chatIds } },
+          select: {
+            id: true,
+            jid: true,
+            nome: true,
+            telefone: true,
+            grupo: true,
+            clienteId: true,
+            vinculo: true,
+            cliente: { select: { nome: true } },
+          },
+        })
+        const idsNovas = new Set(novas.map((m) => m.id))
+        const conversas = []
+        for (const c of chats) {
+          const dele = novas.filter((m) => m.chatId === c.id)
+          const primeira = dele[0]?.enviadaEm
+          const contexto: MsgRow[] = primeira
+            ? (
+                await prisma.whatsappMensagem.findMany({
+                  where: { userId, chatId: c.id, enviadaEm: { lt: primeira }, id: { notIn: [...idsNovas] } },
+                  select: SELECT_MSG,
+                  orderBy: [{ enviadaEm: "desc" }, { id: "desc" }],
+                  take: CONTEXTO_MSGS,
+                })
+              ).reverse()
+            : []
+          const nome = rotulo({ ...c, ultimaMensagemEm: null, monitoradoEm: null, lacunaDe: null, lacunaAte: null, historicoPedidoEm: null, historicoRespostaEm: null, historicoNovas: null, _count: { mensagens: 0 } })
+          conversas.push({
+            chatId: c.id,
+            nome,
+            telefone: formatarTelefone(c.telefone),
+            grupo: c.grupo,
+            cliente: c.clienteId ? { id: c.clienteId, nome: c.cliente?.nome ?? null } : null,
+            // Só `confirmado` e `manual` valem para o automático (fase 4); `sugerido` NÃO.
+            vinculo: c.vinculo,
+            contexto: contexto.map((m) => paraSaida(m, nome)),
+            novas: dele.map((m) => paraSaida(m, nome)),
+          })
+        }
+        await auditar(ctx, "whatsapp_lote", { disparoId: input.disparoId, conversas: conversas.length, mensagens: novas.length })
+        return {
+          disparoId: d.id,
+          conversas,
+          avisoConteudo: core.AVISO_CONTEUDO_EXTERNO,
+          proximoPasso:
+            "Para cada conversa: classifique (rascunho, só registro, ignorar), crie tarefas/anotações quando couber e, para " +
+            "responder, use `whatsapp_rascunho_criar`. No fim, chame `whatsapp_concluir_lote` ANTES de pôr os links no resumo.",
+        }
+      },
+    }),
+
+    defineTool({
+      name: "whatsapp_concluir_lote",
+      description:
+        "Fecha o disparo e grava o resumo (o que foi feito, os rascunhos criados, o que ficou para o usuário). Libera o " +
+        "próximo lote. Chame ANTES de apresentar os links de aprovação no chat: o lote não pode ficar aberto à espera do " +
+        "usuário, senão o prazo de 30 minutos solta o próximo por cima.",
+      schema: z
+        .object({
+          disparoId: z.number().int().positive(),
+          resumo: z.string().min(1).max(4_000).describe("Resumo curto, sem copiar o conteúdo das mensagens"),
+        })
+        .strict(),
+      kind: "mutation",
+      resumo: (input) => `Concluir o disparo #${(input as { disparoId: number }).disparoId} de WhatsApp`,
+      async run(ctx, input) {
+        const r = await concluirDisparo(userId, input.disparoId, input.resumo)
+        await auditar(ctx, "whatsapp_concluir_lote", { disparoId: input.disparoId, liberouProximo: r.liberouProximo })
+        return r
+      },
+    }),
+
+    defineTool({
+      name: "whatsapp_rascunho_criar",
+      description:
+        "Cria um RASCUNHO de resposta numa conversa. NADA é enviado. Devolve `linkAprovacao`: ponha-o no resumo para o " +
+        "Thiago; ele abre logado, vê exatamente o que sairia e decide (Enviar, Editar e enviar, Descartar). O link vale 24 h, " +
+        "serve uma vez, e o rascunho é superado sozinho se ele responder a conversa antes. " +
+        "Escreva em `baloes` como o Thiago escreveria (mensagens curtas). Use `responderA` só para citar uma mensagem. " +
+        "Só texto por enquanto: arquivos ainda não são suportados.",
+      schema: z
+        .object({
+          chatId: z.number().int().positive().describe("Conversa (de whatsapp_lote)"),
+          baloes: baloesSchema,
+          responderA: z.number().int().positive().optional().describe("`mensagemId` da mensagem a citar na primeira bolha"),
+          motivo: z.string().min(1).max(1_000).describe("O que o contato pediu e por que esta resposta (o Thiago lê isto)"),
+          mensagemIdsOrigem: z.array(z.number().int().positive()).max(200).optional().describe("Mensagens que motivaram"),
+          disparoId: z.number().int().positive().optional().describe("Disparo em andamento"),
+        })
+        .strict(),
+      kind: "mutation",
+      resumo: (input) => `Criar rascunho de resposta na conversa #${(input as { chatId: number }).chatId} (nada é enviado)`,
+      async run(ctx, input) {
+        const { rascunho, token } = await criarRascunho(userId, {
+          chatId: input.chatId,
+          baloes: input.baloes,
+          responderAMensagemId: input.responderA ?? null,
+          motivo: input.motivo,
+          mensagemIdsOrigem: input.mensagemIdsOrigem,
+          disparoId: input.disparoId ?? null,
+        })
+        const base = baseUrl()
+        const caminho = caminhoAprovacao(token)
+        await auditar(ctx, "whatsapp_rascunho_criar", { rascunhoId: rascunho.id, chatId: input.chatId, baloes: rascunho.baloes.length })
+        return {
+          rascunhoId: rascunho.id,
+          conversa: rascunho.conversa.nome,
+          baloes: rascunho.baloes,
+          linkAprovacao: base ? base.replace(/\/$/, "") + caminho : caminho,
+          validoPorHoras: RASCUNHO_VALIDADE_MS / 3_600_000,
+          aviso: "Nada foi enviado. Entregue o link ao usuário; só ele aprova, na página, depois do login.",
+        }
+      },
+    }),
+
+    defineTool({
+      name: "whatsapp_rascunho_editar",
+      description:
+        "Ajusta um rascunho que ainda aguarda (balões, mensagem citada ou motivo). O link de aprovação continua o mesmo. " +
+        "Rascunho enviado, descartado, superado ou vencido não pode ser editado.",
+      schema: z
+        .object({
+          rascunhoId: z.number().int().positive(),
+          baloes: baloesSchema.optional(),
+          responderA: z.number().int().positive().nullable().optional().describe("`mensagemId` a citar; null remove a citação"),
+          motivo: z.string().min(1).max(1_000).optional(),
+        })
+        .strict(),
+      kind: "mutation",
+      resumo: (input) => `Editar o rascunho #${(input as { rascunhoId: number }).rascunhoId} de WhatsApp`,
+      async run(ctx, input) {
+        const r = await editarRascunho(userId, input.rascunhoId, {
+          baloes: input.baloes,
+          responderAMensagemId: input.responderA,
+          motivo: input.motivo,
+        })
+        await auditar(ctx, "whatsapp_rascunho_editar", { rascunhoId: input.rascunhoId })
+        return { rascunhoId: r.id, baloes: r.baloes, status: r.status }
+      },
+    }),
+
+    defineTool({
+      name: "whatsapp_rascunho_descartar",
+      description: "Descarta um rascunho que ainda aguarda e invalida o link dele. Use quando a resposta deixou de fazer sentido.",
+      schema: z.object({ rascunhoId: z.number().int().positive(), motivo: z.string().max(500).optional() }).strict(),
+      kind: "mutation",
+      resumo: (input) => `Descartar o rascunho #${(input as { rascunhoId: number }).rascunhoId} de WhatsApp`,
+      async run(ctx, input) {
+        const r = await descartarRascunho(userId, input.rascunhoId, input.motivo)
+        await auditar(ctx, "whatsapp_rascunho_descartar", { rascunhoId: input.rascunhoId })
+        return { rascunhoId: r.id, status: "descartado" }
+      },
+    }),
+  ]
+}

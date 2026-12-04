@@ -86,6 +86,10 @@ const envSchema = z.object({
   // desligado por omissão, igual a JOBS_TOKEN. Use hex (`openssl rand -hex 32`):
   // base64 pode conter "/" e "+", que quebram a forma "token no path".
   LEXIA_MCP_TOKEN: z.string().optional(),
+  // Token do endpoint da ROTINA (/api/mcp-automacao): perfil restrito (leitura, lote,
+  // rascunhos, tarefas) que roda como o usuário de `whatsapp.automacao`. Valor DIFERENTE
+  // do LEXIA_MCP_TOKEN. Ausente ⇒ o endpoint responde 404.
+  LEXIA_MCP_AUTOMACAO_TOKEN: z.string().optional(),
   // Origens extras aceitas no header `Origin` do /api/mcp, separadas por vírgula
   // (ex.: "claude.site,meu-proxy.exemplo"). Sem Origin, Origin igual ao host e os
   // domínios do Claude já passam por padrão — ver lib/mcp/auth.ts originOk, que
