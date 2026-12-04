@@ -219,7 +219,7 @@ async function minhaConversa(userId: number, chatId: number) {
 }
 
 /** Rascunho aguardando aprovação (o link só existe no resumo da sessão: aqui só se vê e se descarta). */
-export type RascunhoPendenteView = { id: number; baloes: string[]; motivo: string; criadoEm: string; expiraEm: string }
+export type RascunhoPendenteView = { id: number; baloes: string[]; arquivos: string[]; motivo: string; criadoEm: string; expiraEm: string }
 
 export type LeituraConversa = { conversa: ConversaView; mensagens: MensagemView[]; rascunhos: RascunhoPendenteView[] }
 
@@ -278,6 +278,7 @@ export async function lerConversa(
   const rascunhos = (await rascunhosDaConversa(userId, chatId)).map((r) => ({
     id: r.id,
     baloes: r.baloes,
+    arquivos: r.arquivos.map((a) => a.resumo),
     motivo: r.motivo,
     criadoEm: r.criadoEm.toISOString(),
     expiraEm: r.expiraEm.toISOString(),

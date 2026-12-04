@@ -52,6 +52,7 @@ import {
   type ChatEntrada,
 } from "./ingestao"
 import {
+  ENVIO_ARQUIVO_MAX_MS,
   ENVIO_BALAO_MAX_MS,
   concluirEnvio,
   envioDaCopia,
@@ -65,6 +66,7 @@ import {
   type EnvioParaEnviar,
 } from "./envio"
 import { atrasoEntreBaloes, cabeEnviar } from "./rascunho-core"
+import { carregarArquivo, type ArquivoPronto } from "./arquivos"
 import {
   MIDIA_MAX_BYTES,
   autorDaMensagem,
@@ -1021,8 +1023,23 @@ class Sessao {
     const cfg = await lerConfigAutomacao()
     const lim = { porMinuto: cfg.tetoEnviosPorMinuto, porMinutoConversa: cfg.tetoEnviosPorMinutoConversa }
     const waIds: string[] = []
+    // Arquivos PRIMEIRO: baixa/confere tudo antes de mandar o primeiro balão. Arquivo
+    // alterado, sumido ou grande demais recusa o envio INTEIRO, sem nada ter saído.
+    const prontos: ArquivoPronto[] = []
     try {
-      for (let i = 0; i < envio.baloes.length; i++) {
+      for (const ref of envio.arquivos) prontos.push(await carregarArquivo(this.userId, ref))
+    } catch (e) {
+      const msg = truncarErro(e)
+      log.warn({ userId: this.userId, envioId: envio.id, err: msg }, "envio recusado: arquivo indisponível")
+      await falharEnvio(envio.id, msg, { incerto: false, waIds: [] }).catch((e2) =>
+        log.error({ userId: this.userId, envioId: envio.id, err: truncarErro(e2) }, "não foi possível registrar a falha do envio"),
+      )
+      return
+    }
+    type Parte = { texto: string } | { arquivo: ArquivoPronto }
+    const partes: Parte[] = [...envio.baloes.map((texto): Parte => ({ texto })), ...prontos.map((arquivo): Parte => ({ arquivo }))]
+    try {
+      for (let i = 0; i < partes.length; i++) {
         if (this.sock !== sock) throw new Error("A conexão do WhatsApp caiu durante o envio.")
         // Limite de envio: espera a vez em vez de falhar.
         for (;;) {
@@ -1049,18 +1066,25 @@ class Sessao {
                 message: { conversation: envio.citacao.texto ?? "" },
               } as WAMessage)
             : undefined
+        const parte = partes[i]!
+        const conteudo =
+          "texto" in parte
+            ? { text: parte.texto }
+            : parte.arquivo.tipo === "imagem"
+              ? { image: parte.arquivo.bytes, mimetype: parte.arquivo.mime }
+              : { document: parte.arquivo.bytes, mimetype: parte.arquivo.mime, fileName: parte.arquivo.nome }
         await comPrazo(
-          sock.sendMessage(envio.jid, { text: envio.baloes[i]! }, { messageId: id, ...(citada ? { quoted: citada } : {}) }),
-          ENVIO_BALAO_MAX_MS,
-          "envio de mensagem",
+          sock.sendMessage(envio.jid, conteudo, { messageId: id, ...(citada ? { quoted: citada } : {}) }),
+          "texto" in parte ? ENVIO_BALAO_MAX_MS : ENVIO_ARQUIVO_MAX_MS,
+          "arquivo" in parte ? "envio de arquivo" : "envio de mensagem",
         )
         waIds.push(id)
         enviosRecentes.push({ t: Date.now(), chatId: envio.chatId })
         while (enviosRecentes.length > 200) enviosRecentes.shift()
-        if (i < envio.baloes.length - 1) await new Promise((res) => setTimeout(res, atrasoEntreBaloes(Math.random())))
+        if (i < partes.length - 1) await new Promise((res) => setTimeout(res, atrasoEntreBaloes(Math.random())))
       }
       await concluirEnvio(envio.id, envio.chatId, waIds)
-      log.info({ userId: this.userId, envioId: envio.id, baloes: waIds.length }, "envio concluído")
+      log.info({ userId: this.userId, envioId: envio.id, baloes: envio.baloes.length, arquivos: prontos.length }, "envio concluído")
     } catch (e) {
       const msg = truncarErro(e)
       // Estourou o prazo: pode ter saído. NUNCA volta sozinho (reenviar duplicaria).

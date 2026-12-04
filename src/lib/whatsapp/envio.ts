@@ -12,11 +12,14 @@
 import { prisma } from "@/lib/db"
 import { lerAutomacao, AUTOMACAO_KEY, type AutomacaoConfig } from "./automacao-core"
 import { lerLista } from "./rascunho-core"
+import { lerArquivos, type ArquivoRef } from "./arquivos-core"
 
 /** Envio `pendente` há mais que isto (worker fora do ar) não sai mais: o contexto já mudou. */
 export const ENVIO_PENDENTE_MAX_MS = 5 * 60 * 1000
 /** Prazo de UM balão: sem resposta do WhatsApp, o envio vira `incerto`. */
 export const ENVIO_BALAO_MAX_MS = 45_000
+/** Prazo de UM arquivo (o upload para o WhatsApp é mais lento que um texto). */
+export const ENVIO_ARQUIVO_MAX_MS = 120_000
 
 export type EnvioParaEnviar = {
   id: number
@@ -25,6 +28,8 @@ export type EnvioParaEnviar = {
   jid: string
   rascunhoId: number | null
   baloes: string[]
+  /** Saem DEPOIS dos balões; os bytes são lidos pelo worker antes de o primeiro balão sair. */
+  arquivos: ArquivoRef[]
   /** msg a citar na PRIMEIRA bolha (já resolvida para o formato da chave do WhatsApp). */
   citacao: { msgId: string; deMim: boolean; participante: string | null; texto: string | null } | null
 }
@@ -50,6 +55,7 @@ export async function proximoEnvio(userId: number): Promise<EnvioParaEnviar | nu
       chatId: true,
       rascunhoId: true,
       baloes: true,
+      arquivos: true,
       chat: { select: { jid: true } },
       rascunho: { select: { responderA: true } },
     },
@@ -64,7 +70,7 @@ export async function proximoEnvio(userId: number): Promise<EnvioParaEnviar | nu
     })
     if (m) citacao = { msgId: m.msgId, deMim: m.deMim, participante: m.autorJid, texto: m.texto }
   }
-  return { id: e.id, userId: e.userId, chatId: e.chatId, jid: e.chat.jid, rascunhoId: e.rascunhoId, baloes: lerLista(e.baloes), citacao }
+  return { id: e.id, userId: e.userId, chatId: e.chatId, jid: e.chat.jid, rascunhoId: e.rascunhoId, baloes: lerLista(e.baloes), arquivos: lerArquivos(e.arquivos), citacao }
 }
 
 /** Reserva o envio (pendente → enviando). false = outro drenador já o pegou. */

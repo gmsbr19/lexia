@@ -22,10 +22,10 @@ export type ResultadoBaloes = { ok: true; baloes: string[] } | { ok: false; erro
 
 /**
  * Cada item vira UMA mensagem, na ordem. Itens vazios são descartados (não
- * mandamos balão em branco), mas um rascunho sem nenhum texto é recusado —
- * arquivo sem texto entra na fase 3.
+ * mandamos balão em branco), mas um rascunho sem nenhum texto é recusado — a
+ * não ser que `semTexto` diga que há arquivo (só o arquivo, sem mensagem).
  */
-export function normalizarBaloes(entrada: unknown): ResultadoBaloes {
+export function normalizarBaloes(entrada: unknown, opts: { semTexto?: boolean } = {}): ResultadoBaloes {
   if (!Array.isArray(entrada)) return { ok: false, erro: "baloes precisa ser uma lista de textos." }
   const baloes: string[] = []
   for (const b of entrada) {
@@ -35,7 +35,7 @@ export function normalizarBaloes(entrada: unknown): ResultadoBaloes {
     if (t.length > BALAO_MAX_CHARS) return { ok: false, erro: `Cada balão tem no máximo ${BALAO_MAX_CHARS} caracteres.` }
     baloes.push(t)
   }
-  if (baloes.length === 0) return { ok: false, erro: "O rascunho precisa de ao menos um balão com texto." }
+  if (baloes.length === 0 && !opts.semTexto) return { ok: false, erro: "O rascunho precisa de ao menos um balão com texto (ou um arquivo)." }
   if (baloes.length > BALOES_MAX) return { ok: false, erro: `No máximo ${BALOES_MAX} balões por rascunho.` }
   return { ok: true, baloes }
 }
@@ -62,7 +62,7 @@ export function lerIds(json: string | null | undefined): number[] {
 
 /** Os balões repetidos na chamada são IDÊNTICOS aos salvos (mesma ordem, texto aparado)? */
 export function baloesIguais(salvos: string[], recebidos: unknown): boolean {
-  const b = normalizarBaloes(recebidos)
+  const b = normalizarBaloes(recebidos, { semTexto: true })
   return b.ok && b.baloes.length === salvos.length && b.baloes.every((x, i) => x === salvos[i])
 }
 

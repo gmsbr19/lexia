@@ -13,6 +13,16 @@ import { prisma } from "@/lib/db"
 import { UserError } from "@/lib/errors"
 import { publicarComando, getSessaoView } from "./sessoes"
 import { iniciarLote, concluirLote } from "./disparo-core"
+import { resolverEntradas } from "./arquivos"
+import {
+  arquivosIguais,
+  descreverArquivo,
+  lerArquivos,
+  serializarArquivos,
+  tipoDeEnvio,
+  type ArquivoEntrada,
+  type ArquivoRef,
+} from "./arquivos-core"
 import {
   TOKEN_VALIDADE_MS,
   foiSuperado,
@@ -35,6 +45,7 @@ export type RascunhoView = {
   chatId: number
   conversa: { nome: string | null; telefone: string | null; grupo: boolean; cliente: string | null; vinculo: string | null }
   baloes: string[]
+  arquivos: ArquivoView[]
   responderA: { mensagemId: number; texto: string | null; autor: string | null } | null
   motivo: string
   status: string
@@ -43,11 +54,19 @@ export type RascunhoView = {
   erro: string | null
 }
 
+/** Arquivo como a tela o mostra: sem itemId/eTag (são do servidor). */
+export type ArquivoView = { nome: string; mime: string; tamanho: number; origem: ArquivoRef["origem"]; envioComo: "imagem" | "documento"; resumo: string }
+
+export function paraArquivoView(a: ArquivoRef): ArquivoView {
+  return { nome: a.nome, mime: a.mime, tamanho: a.tamanho, origem: a.origem, envioComo: tipoDeEnvio(a.mime, a.tamanho), resumo: descreverArquivo(a) }
+}
+
 const SELECT_RASCUNHO = {
   id: true,
   userId: true,
   chatId: true,
   baloes: true,
+  arquivos: true,
   responderA: true,
   motivo: true,
   status: true,
@@ -64,6 +83,7 @@ type RascunhoRow = {
   userId: number
   chatId: number
   baloes: string
+  arquivos: string
   responderA: string | null
   motivo: string
   status: string
@@ -102,6 +122,7 @@ async function paraView(r: RascunhoRow): Promise<RascunhoView> {
       vinculo: r.chat.vinculo,
     },
     baloes: lerLista(r.baloes),
+    arquivos: lerArquivos(r.arquivos).map(paraArquivoView),
     responderA,
     motivo: r.motivo,
     status: r.status,
@@ -116,6 +137,8 @@ async function paraView(r: RascunhoRow): Promise<RascunhoView> {
 export type NovoRascunho = {
   chatId: number
   baloes: unknown
+  /** Arquivos a mandar depois dos balões (OneDrive ou anexo de mensagem). */
+  arquivos?: ArquivoEntrada[]
   /** `WhatsappMensagem.id` da mensagem a citar na primeira bolha. */
   responderAMensagemId?: number | null
   motivo: string
@@ -129,7 +152,8 @@ export async function criarRascunho(
   entrada: NovoRascunho,
   agora = new Date(),
 ): Promise<{ rascunho: RascunhoView; token: string }> {
-  const b = normalizarBaloes(entrada.baloes)
+  const entradas = entrada.arquivos ?? []
+  const b = normalizarBaloes(entrada.baloes, { semTexto: entradas.length > 0 })
   if (!b.ok) throw new UserError(b.erro)
   const motivo = entrada.motivo.trim()
   if (!motivo) throw new UserError("Diga o motivo do rascunho (o que o contato pediu e por que esta resposta).")
@@ -155,12 +179,15 @@ export async function criarRascunho(
     }
   }
 
+  const arquivos = await resolverEntradas(userId, entradas)
+
   const { token, hash } = gerarTokenAprovacao()
   const r = await prisma.whatsappRascunho.create({
     data: {
       userId,
       chatId: chat.id,
       baloes: JSON.stringify(b.baloes),
+      arquivos: serializarArquivos(arquivos),
       responderA,
       motivo: motivo.slice(0, 1_000),
       mensagemIdsOrigem: JSON.stringify((entrada.mensagemIdsOrigem ?? []).slice(0, 200)),
@@ -189,16 +216,24 @@ function exigirAguardando(r: RascunhoRow, agora: Date): void {
 export async function editarRascunho(
   userId: number,
   id: number,
-  patch: { baloes?: unknown; responderAMensagemId?: number | null; motivo?: string },
+  patch: { baloes?: unknown; arquivos?: ArquivoEntrada[]; responderAMensagemId?: number | null; motivo?: string },
   agora = new Date(),
 ): Promise<RascunhoView> {
   const r = await meuRascunho(userId, id)
   exigirAguardando(r, agora)
-  const data: { baloes?: string; responderA?: string | null; motivo?: string } = {}
+  const data: { baloes?: string; arquivos?: string; responderA?: string | null; motivo?: string } = {}
+  // Troca de arquivos = lista nova inteira ([] tira todos). O que fica precisa ter texto OU arquivo.
+  let arquivosFinal = lerArquivos(r.arquivos)
+  if (patch.arquivos !== undefined) {
+    arquivosFinal = await resolverEntradas(userId, patch.arquivos)
+    data.arquivos = serializarArquivos(arquivosFinal)
+  }
   if (patch.baloes !== undefined) {
-    const b = normalizarBaloes(patch.baloes)
+    const b = normalizarBaloes(patch.baloes, { semTexto: arquivosFinal.length > 0 })
     if (!b.ok) throw new UserError(b.erro)
     data.baloes = JSON.stringify(b.baloes)
+  } else if (patch.arquivos !== undefined && arquivosFinal.length === 0 && lerLista(r.baloes).length === 0) {
+    throw new UserError("O rascunho ficaria sem texto e sem arquivo.")
   }
   if (patch.responderAMensagemId !== undefined) {
     if (patch.responderAMensagemId === null) data.responderA = null
@@ -327,7 +362,7 @@ export async function aprovarEnvio(
 
   let final = r.baloes
   if (baloes !== undefined) {
-    const b = normalizarBaloes(baloes)
+    const b = normalizarBaloes(baloes, { semTexto: r.arquivos.length > 0 })
     if (!b.ok) throw new UserError(b.erro)
     final = b.baloes
   }
@@ -348,6 +383,11 @@ export async function aprovarEnvio(
   return enfileirarEEsperar(userId, r.id, r.chatId, final, email)
 }
 
+/** Arquivos guardados no rascunho (o envio usa estes, nunca o que a tela repete). */
+async function arquivosDoRascunho(rascunhoId: number): Promise<string> {
+  return (await prisma.whatsappRascunho.findUnique({ where: { id: rascunhoId }, select: { arquivos: true } }))?.arquivos ?? "[]"
+}
+
 /** Grava o envio `pendente`, toca o worker e espera um pouco pelo resultado. */
 async function enfileirarEEsperar(
   userId: number,
@@ -358,7 +398,16 @@ async function enfileirarEEsperar(
 ): Promise<ResultadoEnvio> {
   const disparoId = (await prisma.whatsappRascunho.findUnique({ where: { id: rascunhoId }, select: { disparoId: true } }))?.disparoId ?? null
   const envio = await prisma.whatsappEnvio.create({
-    data: { userId, chatId, rascunhoId, disparoId, tipo: "aprovado", baloes: JSON.stringify(final), aprovadoPor },
+    data: {
+      userId,
+      chatId,
+      rascunhoId,
+      disparoId,
+      tipo: "aprovado",
+      baloes: JSON.stringify(final),
+      arquivos: await arquivosDoRascunho(rascunhoId),
+      aprovadoPor,
+    },
     select: { id: true },
   })
   await publicarComando({ tipo: "enviar", userId })
@@ -392,7 +441,7 @@ export const APROVADO_NO_CHAT = "claude-chat"
  */
 export async function enviarRascunhoNoChat(
   userId: number,
-  entrada: { rascunhoId: number; chatId: number; baloes: unknown },
+  entrada: { rascunhoId: number; chatId: number; baloes: unknown; arquivos?: unknown },
   agora = new Date(),
 ): Promise<ResultadoEnvio> {
   const r = await meuRascunho(userId, entrada.rascunhoId)
@@ -402,6 +451,9 @@ export async function enviarRascunhoNoChat(
   const salvos = lerLista(r.baloes)
   if (!baloesIguais(salvos, entrada.baloes)) {
     throw new UserError("Os balões não são idênticos ao rascunho salvo. Se o usuário pediu mudança, use `whatsapp_rascunho_editar` e envie o texto final.")
+  }
+  if (!arquivosIguais(lerArquivos(r.arquivos), entrada.arquivos)) {
+    throw new UserError("Os arquivos não são idênticos aos do rascunho salvo (repita `itemId`/`mensagemId` na mesma ordem). Para mudar, use `whatsapp_rascunho_editar`.")
   }
   if (r.disparoId) {
     const d = await prisma.whatsappDisparo.findUnique({ where: { id: r.disparoId }, select: { status: true } })

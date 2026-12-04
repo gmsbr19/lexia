@@ -61,6 +61,8 @@ const envSchema = z.object({
   ONEDRIVE_CLIENT_SECRET: z.string().optional(),
   ONEDRIVE_DRIVE_ID: z.string().optional(),
   ONEDRIVE_FOLDER: z.string().optional(),
+  // Biblioteca de onde o WhatsApp envia arquivos ("NCM Advogados - Documentos"); cai em ONEDRIVE_DRIVE_ID.
+  WHATSAPP_ARQUIVOS_DRIVE_ID: z.string().optional(),
   // ── Captação — feed CSV de conversões offline (Google Ads lê por HTTPS) ─────
   // Credenciais de HTTP Basic Auth dos 2 feeds públicos GET /feeds/google-ads/
   // {conversions,adjustments}.csv (o Google Ads AGENDA a leitura, uma vez por

@@ -13,6 +13,7 @@ type RascunhoJson = {
   chatId: number
   conversa: { nome: string | null; telefone: string | null; grupo: boolean; cliente: string | null; vinculo: string | null }
   baloes: string[]
+  arquivos: { nome: string; resumo: string }[]
   responderA: { mensagemId: number; texto: string | null; autor: string | null } | null
   motivo: string
   status: string
@@ -75,7 +76,8 @@ export function AprovarApp({ token, consulta, conectado }: { token: string; cons
 
   const nome = rascunho?.conversa.nome ?? formatarTelefone(rascunho?.conversa.telefone ?? null) ?? "conversa"
   const podeAgir = consulta.ok && !resultado
-  const baloesValidos = baloes.some((b) => b.trim()) && baloes.length <= BALOES_MAX
+  const temArquivos = (rascunho?.arquivos.length ?? 0) > 0
+  const baloesValidos = (baloes.some((b) => b.trim()) || temArquivos) && baloes.length <= BALOES_MAX
 
   return (
     <div style={{ maxWidth: 680, margin: "0 auto", padding: "24px 24px 64px", display: "grid", gap: 16 }}>
@@ -158,6 +160,16 @@ export function AprovarApp({ token, consulta, conectado }: { token: string; cons
                   {b}
                 </div>
               ),
+            )}
+            {rascunho.arquivos.map((a, i) => (
+              <div key={"a" + i} style={balao}>
+                📎 {a.resumo}
+              </div>
+            ))}
+            {temArquivos && (
+              <p style={{ margin: 0, fontSize: 11, color: "var(--text-subtle)" }}>
+                O arquivo é baixado na hora do envio; se mudou desde o rascunho, o envio é recusado.
+              </p>
             )}
           </section>
 

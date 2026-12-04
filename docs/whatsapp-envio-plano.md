@@ -125,10 +125,10 @@ Pontos menores:
 - [ ] Criar a rotina e o prompt (com `concluir_lote` antes das aprovações).
 
 ### Fase 3 — Arquivos
-- [ ] `lib/graph/arquivos.ts`: resolver caminho → item, guardar `eTag`, baixar na
+- [x] `lib/graph/arquivos.ts`: resolver caminho → item, guardar `eTag`, baixar na
       hora do envio.
-- [ ] Envio como documento ou imagem, com os limites do WhatsApp e erro claro.
-- [ ] Reencaminhar anexo de mensagem gravada (bytes de `WhatsappMidia`).
+- [x] Envio como documento ou imagem, com os limites do WhatsApp e erro claro.
+- [x] Reencaminhar anexo de mensagem gravada (bytes de `WhatsappMidia`).
 
 ### Fase 4 — Automático
 - [ ] Núcleo puro das regras do "recebido" e da baixa, testado com os casos reais

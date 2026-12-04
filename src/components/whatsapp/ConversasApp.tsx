@@ -597,6 +597,9 @@ function Mensagens({
           {r.baloes.map((b, i) => (
             <div key={i} style={{ whiteSpace: "pre-wrap" }}>{b}</div>
           ))}
+          {r.arquivos.map((a, i) => (
+            <div key={"a" + i} style={{ color: "var(--text-muted)" }}>📎 {a}</div>
+          ))}
           <div style={{ fontSize: 11, color: "var(--text-subtle)" }}>{r.motivo} · vale até {dataBr(r.expiraEm)}</div>
         </div>
       ))}
