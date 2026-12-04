@@ -60,6 +60,12 @@ export type WhatsappComando =
    * pedindo ao aparelho as mensagens anteriores à mais nova que temos.
    */
   | { tipo: "sincronizar"; userId: number; chatId: number }
+  /**
+   * "Há envios pendentes deste usuário — envie." A fila está no banco
+   * (`WhatsappEnvio` pendente); o comando é só um toque. Se o NOTIFY se perder,
+   * o worker drena a fila ao conectar do mesmo jeito.
+   */
+  | { tipo: "enviar"; userId: number }
 
 /** Evento do worker → app web (via `pg_notify`), consumido pelo SSE da página. */
 export type WhatsappEvento =

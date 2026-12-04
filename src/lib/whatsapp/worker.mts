@@ -20,6 +20,7 @@ import makeWASocket, {
   BufferJSON,
   downloadMediaMessage,
   fetchLatestBaileysVersion,
+  generateMessageIDV2,
   fetchLatestWaWebVersion,
   initAuthCreds,
   jidNormalizedUser,
@@ -50,6 +51,20 @@ import {
   type ChatCache,
   type ChatEntrada,
 } from "./ingestao"
+import {
+  ENVIO_BALAO_MAX_MS,
+  concluirEnvio,
+  envioDaCopia,
+  falharEnvio,
+  lerConfigAutomacao,
+  marcarCopia,
+  proximoEnvio,
+  reservarEnvio,
+  superarRascunhos,
+  vencerEnviosAntigos,
+  type EnvioParaEnviar,
+} from "./envio"
+import { atrasoEntreBaloes, cabeEnviar } from "./rascunho-core"
 import {
   MIDIA_MAX_BYTES,
   autorDaMensagem,
@@ -271,6 +286,10 @@ class Sessao {
    *  `recarregar` (quando o usuário mexe no interruptor) e por TTL. */
   /** Uma drenagem por sessão: duas em paralelo dobrariam a cadência de pedidos. */
   private drenando = false
+  /** Drenagem da fila de envio em curso (uma por sessão). */
+  private enviando = false
+  /** msgId → envioId dos balões que ESTA sessão acabou de mandar, antes de a cópia chegar pela ingestão. */
+  private idsEnviados = new Map<string, number>()
   private chats: Map<string, ChatCache> | null = null
   private chatsEm = 0
   /** Toda a ingestão é SERIALIZADA nesta fila. Dois eventos sobre o mesmo jid
@@ -687,6 +706,17 @@ class Sessao {
         origem,
       })
       contar(cache.id, quando, msg.key, !!mensagemId)
+      // Mensagem MINHA: ou é a cópia de um balão que o Lexia mandou (fica marcada
+      // com o envioId, e NÃO conta como "o Thiago respondeu"), ou é dele mesmo —
+      // e então os rascunhos que esperavam nesta conversa ficam superados.
+      if (mensagemId && minha) {
+        const envioId = this.idsEnviados.get(msgId) ?? (await envioDaCopia(cache.id, msgId))
+        if (envioId) await marcarCopia(mensagemId, envioId)
+        else {
+          const n = await superarRascunhos(this.userId, cache.id, quando)
+          if (n) log.info({ userId: this.userId, chatId: cache.id, rascunhos: n }, "rascunho superado por resposta do usuário")
+        }
+      }
       // null = já estava gravada (reenvio, ou o mesmo conteúdo chegando pelo
       // histórico E pelo notify): não baixa a mídia de novo.
       if (!mensagemId) continue
@@ -961,6 +991,93 @@ class Sessao {
   }
 
   /**
+   * Drena a fila de envio (`WhatsappEnvio` pendente), um por vez, em ordem.
+   * Chamada ao conectar e a cada toque `enviar`. Cada balão respeita o limite
+   * por minuto (global e por conversa) e sai com 1–2 s de intervalo; só o
+   * primeiro cita a mensagem original.
+   */
+  async drenarEnvios(): Promise<void> {
+    if (this.enviando) return
+    this.enviando = true
+    try {
+      await vencerEnviosAntigos(this.userId)
+      while (this.sock) {
+        const envio = await proximoEnvio(this.userId)
+        if (!envio) return
+        if (!(await reservarEnvio(envio.id))) continue
+        await this.enviarUm(envio)
+      }
+    } finally {
+      this.enviando = false
+    }
+  }
+
+  private async enviarUm(envio: EnvioParaEnviar): Promise<void> {
+    const sock = this.sock
+    if (!sock) {
+      await falharEnvio(envio.id, "O WhatsApp não está conectado.", { incerto: false, waIds: [] })
+      return
+    }
+    const cfg = await lerConfigAutomacao()
+    const lim = { porMinuto: cfg.tetoEnviosPorMinuto, porMinutoConversa: cfg.tetoEnviosPorMinutoConversa }
+    const waIds: string[] = []
+    try {
+      for (let i = 0; i < envio.baloes.length; i++) {
+        if (this.sock !== sock) throw new Error("A conexão do WhatsApp caiu durante o envio.")
+        // Limite de envio: espera a vez em vez de falhar.
+        for (;;) {
+          const agora = Date.now()
+          const g = enviosRecentes.map((e) => e.t)
+          const c = enviosRecentes.filter((e) => e.chatId === envio.chatId).map((e) => e.t)
+          const v = cabeEnviar(g, c, agora, lim)
+          if (v.ok) break
+          await new Promise((res) => setTimeout(res, Math.min(v.esperaMs, 60_000)))
+        }
+        const id = generateMessageIDV2(sock.user?.id)
+        // Registrado ANTES de enviar: a cópia pode chegar pela ingestão antes de o
+        // sendMessage devolver, e sem isto contaria como resposta do usuário.
+        this.idsEnviados.set(id, envio.id)
+        const citada =
+          i === 0 && envio.citacao
+            ? ({
+                key: {
+                  remoteJid: envio.jid,
+                  id: envio.citacao.msgId,
+                  fromMe: envio.citacao.deMim,
+                  participant: envio.citacao.participante ?? undefined,
+                },
+                message: { conversation: envio.citacao.texto ?? "" },
+              } as WAMessage)
+            : undefined
+        await comPrazo(
+          sock.sendMessage(envio.jid, { text: envio.baloes[i]! }, { messageId: id, ...(citada ? { quoted: citada } : {}) }),
+          ENVIO_BALAO_MAX_MS,
+          "envio de mensagem",
+        )
+        waIds.push(id)
+        enviosRecentes.push({ t: Date.now(), chatId: envio.chatId })
+        while (enviosRecentes.length > 200) enviosRecentes.shift()
+        if (i < envio.baloes.length - 1) await new Promise((res) => setTimeout(res, atrasoEntreBaloes(Math.random())))
+      }
+      await concluirEnvio(envio.id, envio.chatId, waIds)
+      log.info({ userId: this.userId, envioId: envio.id, baloes: waIds.length }, "envio concluído")
+    } catch (e) {
+      const msg = truncarErro(e)
+      // Estourou o prazo: pode ter saído. NUNCA volta sozinho (reenviar duplicaria).
+      const incerto = /prazo|timeout|excedeu/i.test(msg)
+      log.warn({ userId: this.userId, envioId: envio.id, enviados: waIds.length, err: msg }, "envio falhou")
+      await falharEnvio(envio.id, msg, { incerto, waIds }).catch((e2) =>
+        log.error({ userId: this.userId, envioId: envio.id, err: truncarErro(e2) }, "não foi possível registrar a falha do envio"),
+      )
+    } finally {
+      // A cópia já foi (ou será) marcada pelo banco; o mapa só cobre a janela de corrida.
+      setTimeout(() => {
+        for (const [k, v] of this.idsEnviados) if (v === envio.id) this.idsEnviados.delete(k)
+      }, 120_000).unref()
+    }
+  }
+
+  /**
    * Baixa e guarda os bytes. O arquivo no CDN do WhatsApp é CIFRADO com chaves
    * que vivem na própria mensagem, e a URL expira — então é agora ou nunca:
    * ninguém (nem o Claude depois, pelo MCP) consegue baixar isto mais tarde.
@@ -1039,6 +1156,9 @@ class Sessao {
       // marcadas com o celular desconectado) é drenado agora.
       void this.drenarFilaHistorico().catch((e) =>
         log.warn({ userId: this.userId, err: truncarErro(e) }, "fila de histórico falhou"),
+      )
+      void this.drenarEnvios().catch((e) =>
+        log.warn({ userId: this.userId, err: truncarErro(e) }, "fila de envio falhou"),
       )
       return
     }
@@ -1236,6 +1356,9 @@ class Sessao {
   }
 }
 
+/** Instantes dos últimos envios (todas as sessões): base do limite por minuto. */
+const enviosRecentes: { t: number; chatId: number }[] = []
+
 const sessoes = new Map<number, Sessao>()
 
 function sessaoDe(userId: number): Sessao {
@@ -1268,6 +1391,14 @@ async function tratarComando(cmd: WhatsappComando): Promise<void> {
       return
     case "sincronizar":
       await sessoes.get(cmd.userId)?.sincronizar(cmd.chatId)
+      return
+    case "enviar":
+      // Não espera: o envio leva segundos (balões com intervalo) e o listener de
+      // comandos não pode ficar preso nele.
+      void sessoes
+        .get(cmd.userId)
+        ?.drenarEnvios()
+        .catch((e) => log.warn({ userId: cmd.userId, err: truncarErro(e) }, "fila de envio falhou"))
       return
     case "historico-fila":
       // Não é esperado: a drenagem leva minutos (um pedido a cada

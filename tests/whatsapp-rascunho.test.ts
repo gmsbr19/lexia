@@ -138,3 +138,12 @@ describe("ciclo do disparo", () => {
     expect(ocupaAVez("incerto")).toBe(false)
   })
 })
+
+import { lerComando } from "@/lib/whatsapp/core"
+
+describe("comando enviar", () => {
+  it("é um toque com userId; sem userId é descartado", () => {
+    expect(lerComando(JSON.stringify({ tipo: "enviar", userId: 3 }))).toEqual({ tipo: "enviar", userId: 3 })
+    expect(lerComando(JSON.stringify({ tipo: "enviar" }))).toBeNull()
+  })
+})

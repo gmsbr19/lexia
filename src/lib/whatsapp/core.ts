@@ -248,7 +248,7 @@ export function lerComando(payload: string): WhatsappComando | null {
   if (!o) return null
   const userId = idValido(o.userId)
   if (!userId) return null
-  if (o.tipo === "iniciar" || o.tipo === "desconectar" || o.tipo === "recarregar" || o.tipo === "historico-fila") {
+  if (o.tipo === "iniciar" || o.tipo === "desconectar" || o.tipo === "recarregar" || o.tipo === "historico-fila" || o.tipo === "enviar") {
     return { tipo: o.tipo, userId }
   }
   if (o.tipo === "historico" || o.tipo === "sincronizar") {
