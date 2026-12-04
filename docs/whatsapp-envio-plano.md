@@ -37,9 +37,24 @@ implementação.
    baixa = `status='feito'` + `dataPagamento` + `contaId`; `isAnomalia` fica de fora.
 7. **Expediente** = dias úteis no horário configurado, descontando a tabela
    `Feriado` que já existe.
-8. **Aprovação no chat é verificada ANTES de construir o envio** (Fase 0). O
-   servidor não consegue provar aprovação humana; se a rotina não respeitar
-   "pedir aprovação", o desenho vira o plano B (link assinado de uso único).
+8. **Aprovação: PLANO B (decidido em 04/12 após o teste da rotina).** A sessão da
+   rotina NÃO parou em nenhuma ferramenta (quem_sou_eu, criar_tarefa e
+   concluir_tarefa rodaram direto), então "pedir aprovação" não é barreira.
+   Consequências:
+   - `whatsapp_enviar` e `financeiro_desfazer_baixa` NÃO entram no MCP.
+   - `whatsapp_rascunho_criar` devolve `linkAprovacao` = `/whatsapp/aprovar/{token}`.
+     Token aleatório, de uso único, válido por 24 h, guardado só como hash. A
+     página exige o login do dono, mostra destinatário, balões e arquivos como
+     vão sair, e tem Enviar / Editar e enviar / Descartar. O envio só acontece no
+     clique, com as mesmas recusas (superado, vencido, já enviado, arquivo
+     alterado). "Desfazer baixa" e baixa sugerida seguem o mesmo modelo.
+   - **Endpoint MCP próprio da rotina** (`/api/mcp-automacao`, token fixo
+     `LEXIA_MCP_AUTOMACAO_TOKEN`, roda como o `userId` de `whatsapp.automacao`):
+     só leitura, whatsapp_lote, whatsapp_concluir_lote, whatsapp_rascunho_*,
+     whatsapp_enviar_automatico, financeiro_baixa_automatica,
+     whatsapp_marcar_tratadas, criar_tarefa, concluir_tarefa e anotar_cliente.
+     A rotina de verdade usa só ele (o conector LexIA inteiro executaria
+     pagar_lancamento/excluir_* sem perguntar).
 9. **Ordem dentro da sessão:** `whatsapp_concluir_lote` vem ANTES dos cartões de
    aprovação. Senão o lote fica `em_andamento` até o Thiago aprovar e o prazo de
    30 min solta o próximo lote por cima.
@@ -63,9 +78,9 @@ Pontos menores:
 ## Fases
 
 ### Fase 0 — Verificação e fundações
-- [ ] Teste da rotina: criar uma rotina de teste com uma ferramenta MCP de
-      aprovação obrigatória. Conferir os cabeçalhos do disparo, se a sessão para no
-      cartão e se o celular é avisado. Decidir plano A ou B.
+- [x] Teste da rotina (04/12): a sessão não para em aprovação → plano B (ver
+      decisão 8). A rotina de teste do chat não aceita gatilho de API; a de
+      verdade será criada em claude.ai/code/routines pelo Thiago.
 - [ ] `AppSetting` `whatsapp.automacao` (Zod): usuário da rotina, espera e teto do
       lote, expediente, teto diário, teto de valor, chaves de envio automático e de
       baixa automática (desligadas por padrão).
@@ -80,9 +95,11 @@ Pontos menores:
 - [ ] Worker: fila de envio (balões com 1–2 s, citação), cópia marcada com
       `envioId`, rascunho superado ao ingerir `deMim` com `envioId` nulo.
 - [ ] MCP (fábrica escopada por usuário em `lib/mcp/whatsapp.ts`):
-      `whatsapp_lote`, `whatsapp_concluir_lote`, `whatsapp_rascunho_criar`,
-      `whatsapp_rascunho_editar`, `whatsapp_rascunho_descartar`,
-      `whatsapp_enviar`. Auditoria com origem.
+      `whatsapp_lote`, `whatsapp_concluir_lote`, `whatsapp_rascunho_criar`
+      (devolve `linkAprovacao`), `whatsapp_rascunho_editar`,
+      `whatsapp_rascunho_descartar`. SEM `whatsapp_enviar`. Auditoria com origem.
+- [ ] Endpoint MCP `/api/mcp-automacao` (perfil da rotina, ver decisão 8).
+- [ ] Página `/whatsapp/aprovar/{token}` + rotas de enviar/editar/descartar.
 - [ ] Tela da conversa: rascunhos pendentes e histórico com selo "Claude".
 - [ ] Rota de administrador para criar um disparo à mão (teste).
 
@@ -90,8 +107,13 @@ Pontos menores:
 - [ ] Núcleo puro do detector com tabela de casos: conversa pronta, teto do lote,
       expediente e feriado, duplicidade, "o Thiago já respondeu", um disparo por
       vez, 30 min, teto diário.
-- [ ] Verificação periódica no worker + cliente da API da rotina (repete só em 429
-      ou 5xx; prazo estourado → `incerto`).
+- [ ] Verificação periódica no worker + cliente da API da rotina
+      (`POST https://api.anthropic.com/v1/claude_code/routines/{trig_…}/fire`,
+      `Authorization: Bearer`, `anthropic-version: 2026-10-21`, corpo
+      `{"text":"disparoId=N"}`; resposta traz `claude_code_session_id/_url`).
+      Repete só em 429 (respeitando Retry-After) ou 5xx; prazo estourado →
+      `incerto`; 400/401/403/404 → `falhou`. Limites da API: 30 disparos/h por
+      rotina e 100/h na conta — o teto do disparador é POR HORA (não diário).
 - [ ] Avisos no Lexia: teto diário atingido e contador "aguardando aprovação" com o
       `sessionUrl`.
 - [ ] Tela de configurações (parte 1).
