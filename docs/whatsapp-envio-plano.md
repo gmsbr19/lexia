@@ -109,20 +109,21 @@ Pontos menores:
 - [x] Rota de administrador para criar um disparo à mão (teste).
 
 ### Fase 2 — Detector, disparador e rotina
-- [ ] Núcleo puro do detector com tabela de casos: conversa pronta, teto do lote,
+- [x] Núcleo puro do detector com tabela de casos: conversa pronta, teto do lote,
       expediente e feriado, duplicidade, "o Thiago já respondeu", um disparo por
       vez, 30 min, teto diário.
-- [ ] Verificação periódica no worker + cliente da API da rotina
+- [x] Verificação periódica no worker + cliente da API da rotina
       (`POST https://api.anthropic.com/v1/claude_code/routines/{trig_…}/fire`,
       `Authorization: Bearer`, `anthropic-version: 2026-10-21`, corpo
       `{"text":"disparoId=N"}`; resposta traz `claude_code_session_id/_url`).
       Repete só em 429 (respeitando Retry-After) ou 5xx; prazo estourado →
       `incerto`; 400/401/403/404 → `falhou`. Limites da API: 30 disparos/h por
       rotina e 100/h na conta — o teto do disparador é POR HORA (não diário).
-- [ ] Avisos no Lexia: teto diário atingido e contador "aguardando aprovação" com o
+- [x] Avisos no Lexia: teto diário atingido e contador "aguardando aprovação" com o
       `sessionUrl`.
-- [ ] Tela de configurações (parte 1).
-- [ ] Criar a rotina e o prompt (com `concluir_lote` antes das aprovações).
+- [ ] Tela de configurações (parte 1) — por ora só `PUT /api/whatsapp/automacao` (admin).
+- [ ] Criar a rotina (passo a passo e prompt em docs/whatsapp-rotina-prompt.md)
+- [ ] (ver acima) Criar a rotina e o prompt (com `concluir_lote` antes das aprovações).
 
 ### Fase 3 — Arquivos
 - [x] `lib/graph/arquivos.ts`: resolver caminho → item, guardar `eTag`, baixar na

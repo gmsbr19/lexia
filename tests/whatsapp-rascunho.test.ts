@@ -121,7 +121,7 @@ describe("ciclo do disparo", () => {
     expect(iniciarLote("pendente").ok).toBe(false)
     expect(iniciarLote("concluido").ok).toBe(false)
     expect(iniciarLote("expirado").ok).toBe(false)
-    expect(iniciarLote("incerto").ok).toBe(false)
+    expect(iniciarLote("incerto").ok).toBe(true) // a sessão pode ter aberto sem a API responder
   })
   it("concluir libera o próximo; em disparo expirado grava mas não libera de novo", () => {
     expect(concluirLote("em_andamento")).toEqual({ ok: true, liberaProximo: true })

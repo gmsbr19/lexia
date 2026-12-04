@@ -63,6 +63,12 @@ const envSchema = z.object({
   ONEDRIVE_FOLDER: z.string().optional(),
   // Biblioteca de onde o WhatsApp envia arquivos ("NCM Advogados - Documentos"); cai em ONEDRIVE_DRIVE_ID.
   WHATSAPP_ARQUIVOS_DRIVE_ID: z.string().optional(),
+  // Disparo da rotina do Claude (fase 2): URL completa do endpoint "fire" e o token dela.
+  // Só o WORKER usa. Sem as duas, o detector não dispara. NUNCA no banco nem em log.
+  ROUTINE_FIRE_URL: z.string().url().optional(),
+  ROUTINE_FIRE_TOKEN: z.string().optional(),
+  ROUTINE_FIRE_VERSION: z.string().optional(),
+  ROUTINE_FIRE_BETA: z.string().optional(),
   // ── Captação — feed CSV de conversões offline (Google Ads lê por HTTPS) ─────
   // Credenciais de HTTP Basic Auth dos 2 feeds públicos GET /feeds/google-ads/
   // {conversions,adjustments}.csv (o Google Ads AGENDA a leitura, uma vez por

@@ -23,7 +23,8 @@ export function ocupaAVez(status: string): boolean {
  * — é a barreira contra a duplicata que um retry da API criaria.
  */
 export function iniciarLote(status: string): { ok: true } | { ok: false; motivo: string } {
-  if (status === "disparado") return { ok: true }
+  // `incerto`: a API não respondeu, mas a sessão pode ter aberto — assume uma vez.
+  if (status === "disparado" || status === "incerto") return { ok: true }
   if (status === "em_andamento") {
     return { ok: false, motivo: "Este disparo já está em andamento em outra sessão. Não repita: encerre esta sessão." }
   }
@@ -39,7 +40,7 @@ export function iniciarLote(status: string): { ok: true } | { ok: false; motivo:
 export function concluirLote(
   status: string,
 ): { ok: true; liberaProximo: boolean } | { ok: false; motivo: string } {
-  if (status === "em_andamento" || status === "disparado") return { ok: true, liberaProximo: true }
+  if (status === "em_andamento" || status === "disparado" || status === "incerto") return { ok: true, liberaProximo: true }
   if (status === "expirado") return { ok: true, liberaProximo: false }
   if (status === "concluido") return { ok: false, motivo: "Este disparo já foi concluído." }
   return { ok: false, motivo: "Este disparo não pode ser concluído neste estado." }

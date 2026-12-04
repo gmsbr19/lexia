@@ -39,6 +39,7 @@ import { Client } from "pg"
 import pino from "pino"
 import { prisma } from "../db"
 import { HISTORICO_FILA_INTERVALO_MS, MENSAGENS_HISTORICO, SYNC, decidirFechamento, decidirSubstituicao, motivoDaQueda, sessaoPareada, limiteDoHistorico, decidirRetomada, motivoRecusa, ehDifusao, ehGrupo, ehLid, jidParaNumero, lerComando, normalizarTelefone, podePedirHistorico, truncarErro } from "./core"
+import { verificarDisparos } from "./disparador"
 import { cifrar, contextoAuth, decifrar, lerChaveAuth } from "./cripto"
 import {
   carregarChats,
@@ -1521,6 +1522,8 @@ export async function iniciarWorker(): Promise<void> {
     for (const s of sessoes.values()) {
       await s.batida().catch((e) => log.warn({ userId: s.userId, err: truncarErro(e) }, "batida da sessão falhou"))
     }
+    // Detector de lote (fase 2): decide e, se for o caso, abre a sessão da rotina.
+    await verificarDisparos().catch((e) => log.warn({ err: truncarErro(e) }, "verificação de disparos falhou"))
     if (Date.now() - faxinaEm < FAXINA_MS) return
     faxinaEm = Date.now()
     await faxinaRetencao().catch((e) => log.warn({ err: truncarErro(e) }, "faxina de retenção falhou"))

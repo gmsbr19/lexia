@@ -277,7 +277,7 @@ export async function assumirDisparo(userId: number, disparoId: number, agora = 
   if (!pode.ok) throw new UserError(pode.motivo)
   // Reivindicação atômica: duas sessões chegando juntas — só uma vence.
   const r = await prisma.whatsappDisparo.updateMany({
-    where: { id: disparoId, userId, status: "disparado" },
+    where: { id: disparoId, userId, status: { in: ["disparado", "incerto"] } },
     data: { status: "em_andamento", iniciadoEm: agora },
   })
   if (r.count !== 1) throw new UserError("Este disparo já está em andamento em outra sessão. Não repita: encerre esta sessão.")

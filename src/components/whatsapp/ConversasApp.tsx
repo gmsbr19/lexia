@@ -13,6 +13,7 @@ import { Icon } from "@/components/crm/crm-icons"
 import { apiSend } from "@/lib/client/api"
 import { toast } from "@/lib/client/toast"
 import type { ConversaView, LeituraConversa, MensagemView, RascunhoPendenteView } from "@/lib/whatsapp/conversas"
+import type { StatusDisparador } from "@/lib/whatsapp/disparador"
 import type { SessaoView } from "@/lib/whatsapp/tipos"
 
 type ClienteOpt = { id: number; nome: string }
@@ -36,6 +37,26 @@ export function ConversasApp({
   // Quantas conversas esperam o worker buscar o passado delas. Também vem do
   // conjunto inteiro: a fila é drenada em segundo plano, uma de cada vez.
   const [naFila, setNaFila] = useState(naFilaInicial)
+  // Disparador de lotes (só aparece para o dono da rotina): teto por hora e
+  // rascunhos aguardando aprovação, com o link da sessão que os preparou.
+  const [disparador, setDisparador] = useState<StatusDisparador | null>(null)
+  useEffect(() => {
+    let vivo = true
+    const ler = async () => {
+      try {
+        const r = await fetch("/api/whatsapp/disparador", { cache: "no-store" })
+        if (r.ok && vivo) setDisparador((await r.json()) as StatusDisparador)
+      } catch {
+        /* o aviso é opcional: falhar em silêncio */
+      }
+    }
+    void ler()
+    const t = setInterval(() => void ler(), 30_000)
+    return () => {
+      vivo = false
+      clearInterval(t)
+    }
+  }, [])
   const [busca, setBusca] = useState("")
   const [soMonitoradas, setSoMonitoradas] = useState(false)
   const [carregando, setCarregando] = useState(false)
@@ -290,6 +311,38 @@ export function ConversasApp({
           <button type="button" style={botaoSec} disabled={ligandoSugeridas} onClick={() => void ligarSugeridas()}>
             {ligandoSugeridas ? "Ligando…" : "Gravar essas " + sugeridas}
           </button>
+        </Faixa>
+      )}
+
+      {disparador?.configurado && disparador.tetoHora.atingido && (
+        <Faixa>
+          <Icon name="clock" size={14} />
+          <span style={{ flex: 1 }}>
+            Teto de <strong>{disparador.tetoHora.teto}</strong> disparos por hora atingido — as mensagens novas
+            acumulam e a rotina volta a ser chamada na próxima hora.
+          </span>
+        </Faixa>
+      )}
+
+      {disparador?.configurado && disparador.aguardandoAprovacao > 0 && (
+        <Faixa>
+          <Icon name="clock" size={14} />
+          <span style={{ flex: 1 }}>
+            <strong>{disparador.aguardandoAprovacao}</strong> rascunho(s) aguardando a sua aprovação
+            {(disparador.sessaoAtiva?.sessionUrl ?? disparador.ultimo?.sessionUrl) && (
+              <>
+                {" — "}
+                <a
+                  href={(disparador.sessaoAtiva?.sessionUrl ?? disparador.ultimo?.sessionUrl) as string}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  abrir a sessão
+                </a>
+              </>
+            )}
+            .
+          </span>
         </Faixa>
       )}
 
