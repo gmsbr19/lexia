@@ -7,6 +7,7 @@ import { prisma } from "@/lib/db"
 import { UserError } from "@/lib/errors"
 import { getImportSummary } from "@/lib/finance/queries"
 import type { ImportSummary } from "@/lib/finance/types"
+import { AUTOMACAO_KEY, lerAutomacao, type AutomacaoConfig } from "@/lib/whatsapp/automacao-core"
 
 // ── generic key-value helpers ─────────────────────────────────────────────────
 export async function getSetting<T>(key: string): Promise<T | null> {
@@ -100,6 +101,15 @@ export async function setNotificacoesConfig(cfg: NotificacoesConfig): Promise<{ 
 
 export function avisarGestoresConclusao(cfg: NotificacoesConfig): boolean {
   return cfg.tarefaConcluidaGestores !== false
+}
+
+// ── whatsapp · disparo/rascunho/envio (núcleo puro em whatsapp/automacao-core) ─
+export async function getAutomacaoConfig(): Promise<AutomacaoConfig> {
+  return lerAutomacao(await getSetting<unknown>(AUTOMACAO_KEY))
+}
+
+export async function setAutomacaoConfig(cfg: AutomacaoConfig): Promise<{ key: string }> {
+  return setSetting(AUTOMACAO_KEY, cfg)
 }
 
 // ── comercial · pipeline configurável (etapas ABERTAS; 'ganho'/'perdido' são
