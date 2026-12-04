@@ -2,12 +2,14 @@
 
 // Configuração do disparo de lotes (`whatsapp.automacao`) — só administrador.
 // O PUT substitui a configuração INTEIRA, então os campos que esta tela não
-// edita (chaves automáticas da fase 4, teto de valor) seguem como vieram.
+// edita seguem como vieram.
 import { useEffect, useState } from "react"
 import { apiSend } from "@/lib/client/api"
 import { toast } from "@/lib/client/toast"
 import { automacaoEscritaSchema, type AutomacaoConfig } from "@/lib/whatsapp/automacao-core"
 import type { MotivoEspera } from "@/lib/whatsapp/detector-core"
+import type { FavorecidoView } from "@/lib/whatsapp/automatico"
+import { formatBRL, parseBRLToCents } from "@/lib/finance/money"
 
 type Usuario = { id: number; nome: string }
 type DisparoLinha = {
@@ -41,7 +43,18 @@ function dataBr(iso: string): string {
   return new Date(iso).toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo", dateStyle: "short", timeStyle: "short" })
 }
 
-export function AutomacaoApp({ inicial, usuarios }: { inicial: AutomacaoConfig; usuarios: Usuario[] }) {
+export function AutomacaoApp({
+  inicial,
+  usuarios,
+  favorecidos,
+  contas,
+}: {
+  inicial: AutomacaoConfig
+  usuarios: Usuario[]
+  favorecidos: FavorecidoView[]
+  contas: { id: number; nome: string }[]
+}) {
+  const [tetoTexto, setTetoTexto] = useState(inicial.tetoValorBaixaCents ? formatBRL(inicial.tetoValorBaixaCents) : "")
   const [salvo, setSalvo] = useState<AutomacaoConfig>(inicial)
   const [cfg, setCfg] = useState<AutomacaoConfig>(inicial)
   const [salvando, setSalvando] = useState(false)
@@ -208,10 +221,40 @@ export function AutomacaoApp({ inicial, usuarios }: { inicial: AutomacaoConfig; 
             <input type="number" min={1} max={30} value={cfg.tetoEnviosPorMinutoConversa} onChange={(e) => num("tetoEnviosPorMinutoConversa", e.target.value)} style={entrada} />
           </Campo>
         </Grade>
-        <p style={{ margin: 0, fontSize: 12, color: "var(--text-subtle)" }}>
-          Envio automático e baixa automática ficam desligados ({cfg.envioAutomaticoLigado || cfg.baixaAutomaticaLigada ? "há chave ligada" : "padrão"}) até a fase 4; esta tela não mexe nelas.
-        </p>
       </Caixa>
+
+      <Caixa titulo="Automático (comprovantes)">
+        <p style={{ margin: 0, fontSize: 12, color: "var(--text-muted)" }}>
+          Só ligue depois de 1–2 semanas com a rotina rodando apenas em rascunho. Vale só em conversa individual com vínculo
+          confirmado ou manual; qualquer regra que falhe vira rascunho (envio) ou sugestão no chat (baixa).
+        </p>
+        <Chave
+          ligada={cfg.envioAutomaticoLigado}
+          onChange={(v) => setCfg((c) => ({ ...c, envioAutomaticoLigado: v }))}
+          titulo="Responder “Recebido!” sozinho"
+          dica="Modelo fixo, uma vez por conversa a cada 24 h, dentro do expediente."
+        />
+        <Chave
+          ligada={cfg.baixaAutomaticaLigada}
+          onChange={(v) => setCfg((c) => ({ ...c, baixaAutomaticaLigada: v }))}
+          titulo="Dar baixa sozinho no lançamento que o comprovante quita"
+          dica="Valor idêntico, favorecido da lista abaixo, data de até 10 dias atrás, comprovante nunca usado antes."
+        />
+        <Campo rotulo="Teto de valor da baixa automática (R$)" dica="Acima disso a baixa só sai com você. Vazio = nenhum valor passa.">
+          <input
+            inputMode="decimal"
+            placeholder="0,00"
+            value={tetoTexto}
+            onChange={(e) => {
+              setTetoTexto(e.target.value)
+              setCfg((c) => ({ ...c, tetoValorBaixaCents: e.target.value.trim() ? parseBRLToCents(e.target.value) : 0 }))
+            }}
+            style={entrada}
+          />
+        </Campo>
+      </Caixa>
+
+      <Favorecidos inicial={favorecidos} contas={contas} />
 
       {!validacao.success && (
         <div style={{ fontSize: 12, color: "var(--neg, #c0392b)" }}>
@@ -256,6 +299,118 @@ export function AutomacaoApp({ inicial, usuarios }: { inicial: AutomacaoConfig; 
         )}
       </Caixa>
     </div>
+  )
+}
+
+function Chave({ ligada, onChange, titulo, dica }: { ligada: boolean; onChange: (v: boolean) => void; titulo: string; dica: string }) {
+  return (
+    <label style={{ display: "flex", gap: 10, alignItems: "flex-start", cursor: "pointer" }}>
+      <input type="checkbox" checked={ligada} onChange={(e) => onChange(e.target.checked)} style={{ marginTop: 3 }} />
+      <span style={{ display: "grid", gap: 2 }}>
+        <span style={{ fontSize: 13, color: "var(--text)" }}>{titulo}</span>
+        <span style={{ fontSize: 11, color: "var(--text-subtle)" }}>{dica}</span>
+      </span>
+    </label>
+  )
+}
+
+/** Quem recebe honorários: a baixa automática só vale para um favorecido desta lista, e a conta vem dele. */
+function Favorecidos({ inicial, contas }: { inicial: FavorecidoView[]; contas: { id: number; nome: string }[] }) {
+  const [lista, setLista] = useState(inicial)
+  const [nome, setNome] = useState("")
+  const [documento, setDocumento] = useState("")
+  const [chavePix, setChavePix] = useState("")
+  const [contaId, setContaId] = useState<number | "">(contas[0]?.id ?? "")
+  const [ocupado, setOcupado] = useState(false)
+
+  async function recarregar() {
+    const r = await fetch("/api/whatsapp/favorecidos", { cache: "no-store" })
+    if (r.ok) setLista((await r.json()) as FavorecidoView[])
+  }
+  async function adicionar() {
+    if (contaId === "") return
+    setOcupado(true)
+    try {
+      await apiSend("/api/whatsapp/favorecidos", "POST", { nome, documento, chavePix: chavePix || null, contaId })
+      setNome("")
+      setDocumento("")
+      setChavePix("")
+      await recarregar()
+      toast("Favorecido adicionado")
+    } catch (e) {
+      toast(e instanceof Error ? e.message : "Não foi possível adicionar", { kind: "error" })
+    } finally {
+      setOcupado(false)
+    }
+  }
+  async function alternar(f: FavorecidoView) {
+    try {
+      await apiSend("/api/whatsapp/favorecidos/" + f.id, "PATCH", { ativo: !f.ativo })
+      await recarregar()
+    } catch (e) {
+      toast(e instanceof Error ? e.message : "Não foi possível salvar", { kind: "error" })
+    }
+  }
+  async function remover(f: FavorecidoView) {
+    if (!window.confirm("Remover " + f.nome + " da lista de favorecidos?")) return
+    try {
+      await apiSend("/api/whatsapp/favorecidos/" + f.id, "DELETE", {})
+      await recarregar()
+    } catch (e) {
+      toast(e instanceof Error ? e.message : "Não foi possível remover", { kind: "error" })
+    }
+  }
+
+  return (
+    <Caixa titulo="Favorecidos do escritório">
+      <p style={{ margin: 0, fontSize: 12, color: "var(--text-muted)" }}>
+        Nome, CPF/CNPJ e chave PIX de quem recebe honorários. O favorecido lido no comprovante precisa bater com um destes; a conta
+        escolhida é a que entra na baixa.
+      </p>
+      {lista.length === 0 ? (
+        <span style={{ fontSize: 12, color: "var(--text-subtle)" }}>Nenhum favorecido: nenhuma baixa automática vai passar.</span>
+      ) : (
+        <div style={{ display: "grid", gap: 6 }}>
+          {lista.map((f) => (
+            <div key={f.id} style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", fontSize: 12.5, opacity: f.ativo ? 1 : 0.55 }}>
+              <strong style={{ color: "var(--text)" }}>{f.nome}</strong>
+              <span style={{ color: "var(--text-muted)" }}>{[f.documento, f.chavePix, f.contaNome && "conta " + f.contaNome].filter(Boolean).join(" · ")}</span>
+              <button type="button" onClick={() => void alternar(f)} style={{ ...botao, padding: "3px 8px", fontSize: 12 }}>
+                {f.ativo ? "Desativar" : "Ativar"}
+              </button>
+              <button type="button" onClick={() => void remover(f)} style={{ ...botao, padding: "3px 8px", fontSize: 12 }}>
+                Remover
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+      <Grade>
+        <Campo rotulo="Nome (como no comprovante)">
+          <input value={nome} onChange={(e) => setNome(e.target.value)} style={entrada} />
+        </Campo>
+        <Campo rotulo="CPF / CNPJ">
+          <input value={documento} onChange={(e) => setDocumento(e.target.value)} style={entrada} />
+        </Campo>
+        <Campo rotulo="Chave PIX (opcional)">
+          <input value={chavePix} onChange={(e) => setChavePix(e.target.value)} style={entrada} />
+        </Campo>
+        <Campo rotulo="Conta que recebe">
+          <select value={contaId} onChange={(e) => setContaId(e.target.value ? Number(e.target.value) : "")} style={entrada}>
+            {contas.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.nome}
+              </option>
+            ))}
+          </select>
+        </Campo>
+      </Grade>
+      <div>
+        <button type="button" disabled={ocupado || nome.trim().length < 3 || contaId === ""} onClick={() => void adicionar()} style={{ ...botao, opacity: ocupado || nome.trim().length < 3 ? 0.5 : 1 }}>
+          Adicionar favorecido
+        </button>
+      </div>
+    </Caixa>
   )
 }
 

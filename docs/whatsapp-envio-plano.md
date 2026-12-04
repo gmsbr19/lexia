@@ -132,11 +132,8 @@ Pontos menores:
 - [x] Reencaminhar anexo de mensagem gravada (bytes de `WhatsappMidia`).
 
 ### Fase 4 — Automático
-- [ ] Núcleo puro das regras do "recebido" e da baixa, testado com os casos reais
-      do briefing.
-- [ ] `whatsapp_enviar_automatico` (modelo fixo; nome do cadastro do cliente).
-- [ ] `financeiro_baixa_automatica` (transação com trava; baixa +
-      `BaixaAutomatica` juntos) e `financeiro_desfazer_baixa`.
-- [ ] Cadastro de favorecidos, chaves de ligar, "Desfazer baixa" na tela do
-      lançamento.
+- [x] Núcleo puro das regras do "recebido" e da baixa, testado (`automatico-core.ts`).
+- [x] `whatsapp_enviar_automatico` (modelo fixo; nome do cadastro do cliente; regra que falha vira rascunho).
+- [x] `financeiro_baixa_automatica` (transação com trava; baixa + `BaixaAutomatica` juntos). "Desfazer baixa" só na tela (plano B: não existe no MCP).
+- [x] Cadastro de favorecidos, chaves de ligar e teto em /whatsapp/automacao; "Desfazer baixa" no modal do lançamento.
 - [ ] Ligar só depois de 1–2 semanas com a rotina rodando apenas em rascunho.

@@ -12,6 +12,8 @@ import { prisma } from "@/lib/db"
 import { defineTool, type AgentTool } from "@/lib/lexia/agent/types"
 import { baseUrl } from "@/lib/notificacoes/email/mailer"
 import { assumirDisparo, concluirDisparo, criarRascunho, descartarRascunho, editarRascunho, enviarRascunhoNoChat } from "@/lib/whatsapp/rascunhos"
+import { baixaAutomatica, enviarAutomatico } from "@/lib/whatsapp/automatico"
+import { MODELOS_AUTOMATICOS } from "@/lib/whatsapp/automatico-core"
 import * as core from "@/lib/whatsapp/mcp-core"
 import { ARQUIVOS_MAX } from "@/lib/whatsapp/arquivos-core"
 import { caminhoAprovacao, RASCUNHO_VALIDADE_MS, BALOES_MAX, BALAO_MAX_CHARS } from "@/lib/whatsapp/rascunho-core"
@@ -268,6 +270,93 @@ export function whatsappEnvioTools(userId: number, audit: ExecDeps["audit"]): Ag
                 ? "Está saindo; confirme com o usuário em instantes, sem reenviar."
                 : undefined,
         }
+      },
+    }),
+
+    defineTool({
+      name: "whatsapp_enviar_automatico",
+      description:
+        "Responde SOZINHO a um comprovante com um MODELO FIXO do código (sem texto livre): `comprovante_recebido` = \"Recebido! Muito obrigado, {primeiroNome}!\" " +
+        "(o nome vem do cadastro do cliente). Use só quando a mensagem-gatilho (a que abriu o lote) é, na sua leitura, um comprovante de pagamento " +
+        "enviado pelo próprio cliente — o servidor não verifica isso. O servidor confere as regras (conversa individual, vínculo confirmado/manual, " +
+        "anexo imagem/PDF recebido e sem resposta do usuário depois, expediente, uma por conversa a cada 24 h, chave ligada). Se alguma falhar, " +
+        "NÃO envia: cria um rascunho com o mesmo texto e devolve `virouRascunho: true` com o motivo — trate como qualquer rascunho (mostre ao usuário e espere). " +
+        "Chame durante o lote (antes de `whatsapp_concluir_lote`).",
+      schema: z
+        .object({
+          chatId: z.number().int().positive(),
+          modelo: z.enum(MODELOS_AUTOMATICOS),
+          gatilhoMensagemId: z.number().int().positive().describe("`mensagemId` do comprovante recebido (precisa estar no lote)"),
+          disparoId: z.number().int().positive().describe("Disparo em andamento"),
+        })
+        .strict(),
+      kind: "mutation",
+      resumo: (input) => `Enviar o modelo automático "${(input as { modelo: string }).modelo}" na conversa #${(input as { chatId: number }).chatId}`,
+      async run(ctx, input) {
+        const r = await enviarAutomatico(userId, input)
+        if (r.virouRascunho) {
+          const base = baseUrl()
+          const caminho = caminhoAprovacao(r.token)
+          await auditar(ctx, "whatsapp_enviar_automatico", { chatId: input.chatId, modelo: input.modelo, gatilhoMensagemId: input.gatilhoMensagemId, virouRascunho: true, regra: r.regra, rascunhoId: r.rascunhoId })
+          return {
+            virouRascunho: true,
+            regra: r.regra,
+            motivo: r.motivo,
+            rascunhoId: r.rascunhoId,
+            baloes: r.baloes,
+            linkAprovacao: base ? base.replace(/\/$/, "") + caminho : caminho,
+            aviso: "Nada foi enviado. Mostre a sugestão ao usuário no chat e espere a aprovação antes de `whatsapp_enviar`.",
+          }
+        }
+        await auditar(ctx, "whatsapp_enviar_automatico", { chatId: input.chatId, modelo: input.modelo, gatilhoMensagemId: input.gatilhoMensagemId, virouRascunho: false, estado: r.envio.estado, envioId: r.envio.envioId })
+        return {
+          virouRascunho: false,
+          ...r.envio,
+          aviso:
+            r.envio.estado === "incerto"
+              ? "Não deu para confirmar o envio. NÃO tente de novo: conte no resumo para o usuário conferir a conversa."
+              : r.envio.estado === "falhou"
+                ? "Não saiu. Conte no resumo; não tente de novo."
+                : undefined,
+        }
+      },
+    }),
+
+    defineTool({
+      name: "financeiro_baixa_automatica",
+      description:
+        "Dá baixa SOZINHO num lançamento de receita quando o comprovante recebido o quita. Você LÊ o comprovante (anexo da mensagem, via `whatsapp_anexo`) e informa " +
+        "o valor, a data de pagamento e o favorecido como estão nele. O servidor só baixa se TUDO bater: conversa individual com vínculo confirmado/manual, comprovante " +
+        "recebido e sem resposta do usuário, lançamento de receita em aberto do cliente da conversa, valor IGUAL ao do lançamento e único em aberto com esse valor, " +
+        "favorecido na lista do escritório (a conta da baixa vem dela), data entre 10 dias atrás e hoje, comprovante ainda não usado (hash do arquivo), valor dentro do teto, chave ligada. " +
+        "Se falhar, NÃO baixa e devolve `baixou: false` com o motivo: conte no resumo para o usuário decidir; não tente contornar. " +
+        "Se passar, a baixa fica registrada e o usuário pode desfazê-la na tela do lançamento: avise no resumo.",
+      schema: z
+        .object({
+          lancamentoId: z.number().int().positive(),
+          comprovanteMensagemId: z.number().int().positive().describe("`mensagemId` do anexo do comprovante (precisa estar no lote)"),
+          valorCentsLido: z.number().int().positive().describe("Valor PAGO lido no comprovante, em centavos"),
+          dataPagamentoLida: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).describe("Data do pagamento lida no comprovante, AAAA-MM-DD"),
+          favorecidoLido: z.string().min(2).max(200).describe("Nome, CPF/CNPJ ou chave PIX do favorecido, como no comprovante"),
+          disparoId: z.number().int().positive().describe("Disparo em andamento"),
+        })
+        .strict(),
+      kind: "mutation",
+      resumo: (input) => `Baixa automática do lançamento #${(input as { lancamentoId: number }).lancamentoId} pelo comprovante`,
+      async run(ctx, input) {
+        const r = await baixaAutomatica(userId, input)
+        await auditar(ctx, "financeiro_baixa_automatica", {
+          lancamentoId: input.lancamentoId,
+          comprovanteMensagemId: input.comprovanteMensagemId,
+          valorCentsLido: input.valorCentsLido,
+          dataPagamentoLida: input.dataPagamentoLida,
+          disparoId: input.disparoId,
+          baixou: r.baixou,
+          ...(r.baixou ? { baixaId: r.baixaId, contaId: r.contaId } : { regra: r.regra }),
+        })
+        return r.baixou
+          ? { ...r, aviso: "Baixa dada. Registre no resumo: o usuário pode desfazer na tela do lançamento." }
+          : { ...r, aviso: "Nada foi baixado. Conte o motivo no resumo; o usuário dá a baixa manualmente se quiser." }
       },
     }),
 

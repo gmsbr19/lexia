@@ -410,19 +410,24 @@ async function enfileirarEEsperar(
     },
     select: { id: true },
   })
+  return publicarEEsperarEnvio(userId, envio.id)
+}
+
+/** Toca o worker e espera um pouco pelo resultado de um envio já gravado `pendente`. */
+export async function publicarEEsperarEnvio(userId: number, envioId: number): Promise<ResultadoEnvio> {
   await publicarComando({ tipo: "enviar", userId })
 
   const ate = Date.now() + ESPERA_ENVIO_MS
   while (Date.now() < ate) {
     await new Promise((res) => setTimeout(res, 500))
-    const e = await prisma.whatsappEnvio.findUnique({ where: { id: envio.id }, select: { status: true, erro: true } })
+    const e = await prisma.whatsappEnvio.findUnique({ where: { id: envioId }, select: { status: true, erro: true } })
     if (!e) break
-    if (e.status === "enviado") return { estado: "enviado", envioId: envio.id }
+    if (e.status === "enviado") return { estado: "enviado", envioId }
     if (e.status === "falhou" || e.status === "incerto") {
-      return { estado: e.status, envioId: envio.id, ...(e.erro ? { erro: e.erro } : {}) }
+      return { estado: e.status, envioId, ...(e.erro ? { erro: e.erro } : {}) }
     }
   }
-  return { estado: "enviando", envioId: envio.id }
+  return { estado: "enviando", envioId }
 }
 
 /** Marca de quem aprovou quando a aprovação foi dada na conversa com o Claude. */

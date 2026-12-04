@@ -63,6 +63,56 @@ function CasoCombo({ value, onChange, options }: { value: string; onChange: (v: 
   )
 }
 
+type BaixaAuto = { id: number; criadoEm: string; dataPagamento: string; valorCents: number; favorecidoLido: string; contaNome: string | null; disparoId: number | null; desfeitaEm: string | null }
+
+// Aviso da baixa dada pela rotina do WhatsApp (comprovante que bateu em tudo), com o "Desfazer baixa".
+function BaixaAutomaticaAviso({ lancamentoId, onDone }: { lancamentoId: number; onDone: () => void }) {
+  const [baixa, setBaixa] = useState<BaixaAuto | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [erro, setErro] = useState<string | null>(null)
+  useEffect(() => {
+    let vivo = true
+    fetch("/api/financeiro/lancamentos/" + lancamentoId + "/baixa-automatica", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j: { baixa: BaixaAuto | null } | null) => {
+        if (vivo) setBaixa(j?.baixa ?? null)
+      })
+      .catch(() => {})
+    return () => {
+      vivo = false
+    }
+  }, [lancamentoId])
+  if (!baixa || baixa.desfeitaEm) return null
+  async function desfazer() {
+    if (!window.confirm("Desfazer a baixa automática e voltar este lançamento para em aberto?")) return
+    setBusy(true)
+    setErro(null)
+    try {
+      await apiSend("/api/financeiro/lancamentos/" + lancamentoId + "/desfazer-baixa", "POST", {})
+      onDone()
+    } catch (e) {
+      setErro(e instanceof Error ? e.message : "Não foi possível desfazer")
+      setBusy(false)
+    }
+  }
+  const dia = (iso: string) => iso.slice(0, 10).split("-").reverse().join("/")
+  return (
+    <div style={{ padding: "10px 12px", borderRadius: 8, background: "var(--bg-sunken)", fontSize: 12, display: "grid", gap: 6 }}>
+      <div style={{ color: "var(--text)" }}>
+        Baixa automática pelo Claude · comprovante de {dia(baixa.dataPagamento)} · {fmtMoney(baixa.valorCents)} para “{baixa.favorecidoLido}”
+        {baixa.contaNome ? " (conta " + baixa.contaNome + ")" : ""}
+        {baixa.disparoId ? " · disparo " + baixa.disparoId : ""}
+      </div>
+      {erro && <div style={{ color: "var(--fin-neg,#C0492F)" }}>{erro}</div>}
+      <div>
+        <button type="button" className={btn({ variant: "ghost" })} disabled={busy} onClick={() => void desfazer()}>
+          Desfazer baixa
+        </button>
+      </div>
+    </div>
+  )
+}
+
 type Modo = "unica" | "mensal" | "parcelado"
 
 const send = apiSend
@@ -177,6 +227,10 @@ export function NovoLancamentoModal({
         <div className={c.modalBody}>
           {error && (
             <div style={{ padding: "9px 12px", borderRadius: 8, background: "rgba(192,73,47,0.1)", color: "var(--fin-neg,#C0492F)", fontSize: 12 }}>{error}</div>
+          )}
+
+          {edit && edit.dir === "in" && edit.pago && (
+            <BaixaAutomaticaAviso lancamentoId={edit.id} onDone={() => { onSaved(); onClose() }} />
           )}
 
           {/* tipo */}
