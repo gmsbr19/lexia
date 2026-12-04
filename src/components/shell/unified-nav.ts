@@ -56,6 +56,7 @@ const ROUTE_META: Record<string, { label: string; icon: CrmIconName }> = {
 export function metaForPath(pathname: string): { label: string; icon: CrmIconName } {
   if (/^\/contatos\/\d+/.test(pathname)) return { label: "Contato", icon: "user" }
   if (/^\/casos\/\d+/.test(pathname)) return { label: "Caso", icon: "briefcase" }
+  if (pathname.startsWith("/whatsapp/aprovar/")) return { label: "Aprovar resposta", icon: "messageCircle" }
   if (/^\/processos\/\d+/.test(pathname)) return { label: "Processo", icon: "scale" }
   if (pathname.startsWith("/documents/")) return { label: "Documento", icon: "fileText" }
   return ROUTE_META[pathname] ?? { label: pathname.replace(/^\//, "") || "Início", icon: "fileText" }
