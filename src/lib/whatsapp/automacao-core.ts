@@ -34,9 +34,9 @@ export const automacaoSchema = z
       })
       .default({ inicio: "08:00", fim: "19:00", dias: [1, 2, 3, 4, 5] }),
 
-    // Teto de disparos (sessões) por dia. O teto real de execuções da rotina
-    // aparece em claude.ai/code/routines.
-    tetoDiarioDisparos: z.number().int().min(1).max(500).default(20),
+    // Teto de disparos (sessões) POR HORA. A API da rotina limita a 30/h por
+    // rotina e 100/h na conta; o teto padrão fica abaixo disso.
+    tetoDisparosHora: z.number().int().min(1).max(30).default(20),
 
     // Baixa automática: valor máximo, em centavos. 0 = nenhum valor passa.
     tetoValorBaixaCents: z.number().int().min(0).default(0),

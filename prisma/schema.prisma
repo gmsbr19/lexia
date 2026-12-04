@@ -1736,6 +1736,10 @@ model WhatsappRascunho {
   criadoEm          DateTime         @default(now())
   enviadoEm         DateTime?
   erro              String?
+  // Link de aprovação (plano B): só o HASH é guardado; uso único; 24 h.
+  tokenHash         String?          @unique
+  tokenExpiraEm     DateTime?
+  tokenUsadoEm      DateTime?
   envios            WhatsappEnvio[]
 
   @@index([userId, status])
@@ -1764,6 +1768,8 @@ model WhatsappEnvio {
   criadoEm     DateTime           @default(now())
   enviadoEm    DateTime?
   erro         String?
+  // Quem apertou Enviar na página de aprovação (e-mail da sessão); null no automático.
+  aprovadoPor  String?
   mensagens    WhatsappMensagem[]
 
   @@index([userId, status])
